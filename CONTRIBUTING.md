@@ -116,6 +116,6 @@ npm run reset-password -- <username-or-email>
 Toolbox follows [Semantic Versioning](https://semver.org/). A pre-release has a suffix, such as `2.0.0-alpha.1`.
 
 1. Run `npm version <version> --no-git-tag-version`, rename the top `CHANGELOG.md` section to that version with the release date, and merge to `main`.
-2. Tag that commit `v<version>` and push the tag. The **Publish Docker image to GHCR** workflow publishes the multi-arch image for the tag and creates a GitHub release with a signed source archive. A tag with a suffix becomes a pre-release.
+2. Tag that commit `v<version>` and push the tag. The **CI** workflow publishes the multi-arch image for the tag and creates a GitHub release with a signed source archive. A tag with a suffix becomes a pre-release.
 
 Every push to `main` also publishes the `latest` image tag.

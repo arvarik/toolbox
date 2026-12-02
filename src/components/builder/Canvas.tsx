@@ -15,13 +15,11 @@ import {
   Handle,
   Position,
   ConnectionMode,
-  applyNodeChanges,
-  applyEdgeChanges,
   useReactFlow,
   type Connection,
-  type EdgeChange,
+  type EdgeChangeset,
   type Node,
-  type NodeChange,
+  type NodeChangeset,
   type NodeProps,
 } from '@xyflow/react'
 import { Trash2, Move, Box } from 'lucide-react'
@@ -114,14 +112,14 @@ function CanvasInner({ defaultEdgeLabel = '', isConceptMode = false }: CanvasPro
   const edges = useAppStore((s) => readStoreEdges(s))
   const { screenToFlowPosition } = useReactFlow()
 
-  const onNodesChange = useCallback((changes: NodeChange<BuilderFlowNode>[]) => {
+  const onNodesChange = useCallback((changes: NodeChangeset<BuilderFlowNode>) => {
     const current = readStoreNodes(useAppStore.getState())
-    writeStoreGraph({ nodes: applyNodeChanges(changes, current) })
+    writeStoreGraph({ nodes: changes.applyTo(current) })
   }, [])
 
-  const onEdgesChange = useCallback((changes: EdgeChange<BuilderFlowEdge>[]) => {
+  const onEdgesChange = useCallback((changes: EdgeChangeset<BuilderFlowEdge>) => {
     const current = readStoreEdges(useAppStore.getState())
-    writeStoreGraph({ edges: applyEdgeChanges(changes, current) })
+    writeStoreGraph({ edges: changes.applyTo(current) })
   }, [])
 
   const onConnect = useCallback((connection: Connection) => {

@@ -29,11 +29,10 @@ function readWorkflows(): Array<{ file: string; raw: string; body: string }> {
 describe("GitHub Actions supply-chain & container config invariants", () => {
   const workflows = readWorkflows();
 
-  it("includes CI, container publish, CodeQL, and OpenSSF Scorecard workflows", () => {
+  it("includes CI, CodeQL, and OpenSSF Scorecard workflows (with container publish folded into CI)", () => {
     expect(workflows.map((w) => w.file)).toEqual([
       "ci.yml",
       "codeql.yml",
-      "docker-publish.yml",
       "scorecard.yml",
     ]);
   });
@@ -120,21 +119,26 @@ describe("GitHub Actions supply-chain & container config invariants", () => {
     }
   });
 
-  it("verifies multi-arch publish, exact vX.X.X release titling, and container smoke probes", () => {
+  it("verifies PR-only container smoke, CI-gated multi-arch publish, tag ancestry check, and exact vX.X.X release titling", () => {
     const ci = workflows.find((w) => w.file === "ci.yml")?.body ?? "";
-    const publish = workflows.find((w) => w.file === "docker-publish.yml")?.body ?? "";
+    const codeql = workflows.find((w) => w.file === "codeql.yml")?.body ?? "";
     const smoke = fs.readFileSync(path.join(ROOT, ".github", "scripts", "smoke-image.sh"), "utf8");
     expect(smoke).toContain("/api/health");
     expect(smoke).toContain("/api/auth/status");
     expect(ci).toContain("bash .github/scripts/smoke-image.sh toolbox:smoke");
+    expect(ci).toContain("if: github.event_name == 'pull_request'");
+    expect(ci).toContain('tags: ["v*.*.*"]');
+    expect(ci).toContain("needs: [quality, workflow-lint]");
+    expect(ci).toContain("git merge-base --is-ancestor HEAD origin/main");
+    expect(codeql).toMatch(/pull_request:\s*\n\s*branches:\s*\["main"\]/);
 
-    // Each arch is probed in build-image, before merge-image tags the index.
-    const probe = publish.indexOf("bash .github/scripts/smoke-image.sh");
+    // Each pushed arch is probed in build-image, before merge-image tags the index.
+    const probe = ci.indexOf('bash .github/scripts/smoke-image.sh "$IMAGE"');
     expect(probe).toBeGreaterThan(0);
-    expect(probe).toBeLessThan(publish.indexOf("merge-image:"));
-    expect(publish).toContain("platform: linux/amd64");
-    expect(publish).toContain("platform: linux/arm64");
-    expect(publish).toContain('--title "$TAG"');
+    expect(probe).toBeLessThan(ci.indexOf("merge-image:"));
+    expect(ci).toContain("platform: linux/amd64");
+    expect(ci).toContain("platform: linux/arm64");
+    expect(ci).toContain('--title "$TAG"');
   });
 
   it("gates PRs on npm registry signatures, bundle and load budgets, and fixed high/critical image CVEs", () => {
@@ -146,8 +150,7 @@ describe("GitHub Actions supply-chain & container config invariants", () => {
       expect(ci).toContain(gate);
     }
     // The PR gate adds to the post-publish SARIF scan; it does not replace it.
-    const publish = workflows.find((w) => w.file === "docker-publish.yml")?.body ?? "";
-    expect(publish).toContain("output-format: sarif");
+    expect(ci).toContain("output-format: sarif");
   });
 
   it("lints workflows with pinned zizmor and actionlint", () => {
