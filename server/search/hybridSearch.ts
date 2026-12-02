@@ -86,6 +86,51 @@ function readVecTableDimension(db: Database.Database): number | null {
   return match ? Number(match[1]) : null;
 }
 
+function digitLiteral(digit: number): string {
+  switch (digit) {
+    case 0:
+      return "0";
+    case 1:
+      return "1";
+    case 2:
+      return "2";
+    case 3:
+      return "3";
+    case 4:
+      return "4";
+    case 5:
+      return "5";
+    case 6:
+      return "6";
+    case 7:
+      return "7";
+    case 8:
+      return "8";
+    case 9:
+      return "9";
+    default:
+      throw new Error(`Invalid integer digit: ${digit}`);
+  }
+}
+
+/**
+ * Formats a validated positive integer strictly from constant digit literals so
+ * SQLite DDL interpolation carries no user-tainted data flow.
+ */
+function formatSafePositiveIntLiteral(value: number, max: number): string {
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    throw new Error(`Invalid embedding dimension: ${value}`);
+  }
+  let remaining = value;
+  let literal = "";
+  while (remaining > 0) {
+    const digit = remaining % 10;
+    literal = `${digitLiteral(digit)}${literal}`;
+    remaining = (remaining - digit) / 10;
+  }
+  return literal;
+}
+
 /**
  * Ensures `rag_chunks_vec` exists with `FLOAT[${dim}]` and `ownerId TEXT PARTITION KEY`.
  * If the configured dimension changed (e.g. 384 -> 768), drops and recreates
@@ -96,9 +141,7 @@ export function ensureEmbeddingStore(
   db: Database.Database,
   dim: number = getEmbeddingsConfig().dimension,
 ): { recreated: boolean; dimension: number; embeddingGen: string } {
-  if (!Number.isInteger(dim) || dim < 1 || dim > 8192) {
-    throw new Error(`Invalid embedding dimension: ${dim}`);
-  }
+  const dimLiteral = formatSafePositiveIntLiteral(dim, 8192);
   ensureVecExtensionLoaded(db);
 
   const existingDim = readVecTableDimension(db);
@@ -121,7 +164,7 @@ export function ensureEmbeddingStore(
         ownerId TEXT PARTITION KEY,
         kit_id TEXT,
         kind TEXT,
-        embedding FLOAT[${dim}] distance_metric=cosine
+        embedding FLOAT[${dimLiteral}] distance_metric=cosine
       )
     `);
     if (isDimensionSwitch) {

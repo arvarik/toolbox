@@ -22,11 +22,30 @@ export function getErrorMessage(err: unknown): string {
   return String(err);
 }
 
+/**
+ * Strips leading and/or trailing occurrences of `char` in O(n) time,
+ * avoiding polynomial backtracking on anchored regexes such as `/\/+$/`.
+ */
+export function trimChar(
+  value: string,
+  char: string,
+  mode: "both" | "end" = "both",
+): string {
+  if (char.length !== 1) {
+    throw new RangeError("trimChar expects a single character");
+  }
+  let start = 0;
+  let end = value.length;
+  if (mode === "both") {
+    while (start < end && value[start] === char) start++;
+  }
+  while (end > start && value[end - 1] === char) end--;
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
 // A loop, not /\/+$/: that regex is O(n^2) and runs on every request path.
 export function trimTrailingSlashes(value: string): string {
-  let end = value.length;
-  while (end > 0 && value[end - 1] === "/") end--;
-  return value.slice(0, end) || "/";
+  return trimChar(value, "/", "end") || "/";
 }
 
 const SENSITIVE_QUERY =

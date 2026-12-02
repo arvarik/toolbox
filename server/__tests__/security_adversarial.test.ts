@@ -28,8 +28,13 @@ import { makeDataPrivate } from "../platform/fs/privateFiles.ts";
 import {
   CONTENT_SECURITY_POLICY,
   PERMISSIONS_POLICY,
+  trimChar,
   trimTrailingSlashes,
 } from "../platform/net/errors.ts";
+import { toSlugId } from "../compiler/dagCompiler.ts";
+import { mintUniqueKitSlug } from "../kits/kitService.ts";
+import { normalizeSearxngBaseUrl } from "../platform/research/searxng.ts";
+import { ensureEmbeddingStore } from "../search/hybridSearch.ts";
 import { __resetHostGuard } from "../platform/net/hostGuard.ts";
 import {
   assertPublicHttpUrl,
@@ -566,6 +571,30 @@ describe("Adversarial Security & Runtime Hardening Suite", () => {
     );
     expect(trimTrailingSlashes("/api/mcp///")).toBe("/api/mcp");
     expect(trimTrailingSlashes("///")).toBe("/");
+    expect(trimChar("---kit--name---", "-")).toBe("kit--name");
+    expect(trimChar("---kit--name---", "-", "end")).toBe("---kit--name");
+
+    // CodeQL js/polynomial-redos fixes: linear-time URL & slug normalization on 200k-char inputs.
+    expect(normalizeSearxngBaseUrl(`  https://searx.example.com///  `)).toBe(
+      "https://searx.example.com",
+    );
+    expect(() => normalizeSearxngBaseUrl("  ///  ")).toThrow(/not configured/);
+    expect(() =>
+      normalizeSearxngBaseUrl(`http://searx.example.com${"/".repeat(200_000)}x`),
+    ).not.toThrow();
+    expect(toSlugId(`${"-".repeat(200_000)}a${"-".repeat(200_000)}`, "fallback")).toBe("a");
+    expect(toSlugId(`${"a".repeat(63)}-tail`, "fallback")).toBe("a".repeat(63));
+    expect(toSlugId("---", "fallback")).toBe("fallback");
+    expect(
+      mintUniqueKitSlug(db, scopeForOwnerId(memberId), `${"-".repeat(200_000)}my-kit${"-".repeat(200_000)}`),
+    ).toBe("my-kit");
+    expect(mintUniqueKitSlug(db, scopeForOwnerId(memberId), "///")).toBe("kit");
+
+    // CodeQL js/sql-injection fix: ensureEmbeddingStore validates integer bounds & formats DDL safely.
+    for (const badDim of [0, -1, 1.5, 8193, Number.NaN]) {
+      expect(() => ensureEmbeddingStore(db, badDim)).toThrow(/Invalid embedding dimension/);
+    }
+    expect(ensureEmbeddingStore(db, 384).dimension).toBe(384);
     // The old queue re-sort made topologicalSort O(n^2): 40,000 nodes took 14 s.
     topologicalSort(
       Array.from({ length: 100_000 }, (_, i) => ({ id: `n${i}` })),

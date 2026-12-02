@@ -10,7 +10,12 @@ import {
   type Pillar,
 } from "../../shared/kits/kitSkeleton.ts";
 import { runStructured } from "../ai/engine.ts";
-import { getErrorMessage, log, ValidationError } from "../platform/net/errors.ts";
+import {
+  getErrorMessage,
+  log,
+  trimChar,
+  ValidationError,
+} from "../platform/net/errors.ts";
 import type { Scope } from "../platform/tenancy/scope.ts";
 import type { CompilerDepth } from "./calibration.ts";
 import {
@@ -178,13 +183,12 @@ export const RefineBlueprintLlmSchema = z.object({
    ════════════════════════════════════════════════════════════════ */
 
 export function toSlugId(raw: string, fallback: string): string {
-  const cleaned = raw
+  const normalized = raw
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64)
-    .replace(/-+$/g, "");
+    .replace(/-+/g, "-");
+  const trimmed = trimChar(normalized, "-").slice(0, 64);
+  const cleaned = trimChar(trimmed, "-", "end");
   return cleaned || fallback;
 }
 

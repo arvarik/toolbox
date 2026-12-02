@@ -2,7 +2,7 @@ import {
   readBodyCapped,
   safeFetch,
 } from "../net/originAndFetch.ts";
-import { ValidationError, getErrorMessage } from "../net/errors.ts";
+import { ValidationError, getErrorMessage, trimChar } from "../net/errors.ts";
 
 export interface SearxngHit {
   title: string;
@@ -19,7 +19,7 @@ interface SearxngJsonResponse {
 }
 
 export function normalizeSearxngBaseUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, "");
+  const trimmed = trimChar(raw.trim(), "/", "end");
   if (!trimmed) {
     throw new ValidationError("SearXNG URL is not configured");
   }
