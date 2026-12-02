@@ -2,7 +2,7 @@
 # Boot a Toolbox image and probe /api/health, /api/auth/status, and the SPA index.
 # Usage: smoke-image.sh IMAGE
 # The container binds a random 127.0.0.1 port, so this is safe next to a dev
-# server on :3100. CI (PR image) and docker-publish (each pushed arch) share it.
+# server on :3100. PR smoke checks and multi-arch publish jobs in ci.yml share it.
 set -euo pipefail
 
 image="${1:?usage: smoke-image.sh IMAGE}"

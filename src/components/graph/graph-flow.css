@@ -873,6 +873,7 @@
 }
 
 .react-flow__background {
+  background: transparent;
   color: var(--color-border);
 }
 
