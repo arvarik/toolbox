@@ -8,6 +8,7 @@ import {
   ForbiddenError,
   NotFoundError,
   ValidationError,
+  trimChar,
 } from "../platform/net/errors.ts";
 import type { Scope } from "../platform/tenancy/scope.ts";
 import {
@@ -193,11 +194,8 @@ export function mintUniqueKitSlug(
   scope: Scope,
   baseSlug: string,
 ): string {
-  const cleanBase =
-    baseSlug
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "kit";
+  const normalized = baseSlug.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+  const cleanBase = trimChar(normalized, "-") || "kit";
 
   const existsStmt = db.prepare("SELECT 1 FROM kits WHERE ownerId = ? AND slug = ?");
   if (!existsStmt.get(scope.ownerId, cleanBase)) return cleanBase;
