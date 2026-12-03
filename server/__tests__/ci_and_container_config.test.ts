@@ -26,6 +26,35 @@ function readWorkflows(): Array<{ file: string; raw: string; body: string }> {
   });
 }
 
+function extractStepBlocks(
+  body: string,
+  usesPattern: RegExp,
+): Array<{ line: number; block: string }> {
+  const lines = body.split("\n");
+  const blocks: Array<{ line: number; block: string }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const lineText = lines[i] ?? "";
+    if (!lineText.trimStart().startsWith("- ")) continue;
+
+    const stepIndent = (lineText.match(/^(\s*)/)?.[1] ?? "").length;
+    let block = `${lineText}\n`;
+    for (let j = i + 1; j < lines.length; j++) {
+      const nextLine = lines[j] ?? "";
+      if (!nextLine.trim()) continue;
+      const indent = (nextLine.match(/^(\s*)/)?.[1] ?? "").length;
+      const isSiblingStep = indent <= stepIndent && nextLine.trimStart().startsWith("- ");
+      const isParentKey = indent < stepIndent;
+      if (isSiblingStep || isParentKey) break;
+      block += `${nextLine}\n`;
+    }
+
+    if (usesPattern.test(block)) {
+      blocks.push({ line: i + 1, block });
+    }
+  }
+  return blocks;
+}
+
 describe("GitHub Actions supply-chain & container config invariants", () => {
   const workflows = readWorkflows();
 
@@ -73,28 +102,57 @@ describe("GitHub Actions supply-chain & container config invariants", () => {
 
   it("sets persist-credentials: false on every actions/checkout step", () => {
     for (const { file, body } of workflows) {
-      const lines = body.split("\n");
-      for (let i = 0; i < lines.length; i++) {
-        if (!/uses:\s*actions\/checkout@/.test(lines[i] ?? "")) continue;
-
-        const stepIndent = (lines[i]?.match(/^(\s*)/)?.[1] ?? "").length;
-        let stepBlock = "";
-        for (let j = i + 1; j < lines.length; j++) {
-          const line = lines[j] ?? "";
-          if (!line.trim()) continue;
-          const indent = (line.match(/^(\s*)/)?.[1] ?? "").length;
-          const isSiblingStep = indent <= stepIndent && line.trimStart().startsWith("- ");
-          const isParentKey = indent < stepIndent;
-          if (isSiblingStep || isParentKey) break;
-          stepBlock += `${line}\n`;
-        }
-
+      for (const { line, block } of extractStepBlocks(body, /uses:\s*actions\/checkout@/)) {
         expect(
-          stepBlock,
-          `${file}:${i + 1} actions/checkout must set persist-credentials: false`,
+          block,
+          `${file}:${line} actions/checkout must set persist-credentials: false`,
         ).toMatch(/\bpersist-credentials:\s*false\b/);
       }
     }
+  });
+
+  it("tag-guards all caches and Buildx cache-to exports in tag-triggered CI with zero zizmor ignores", () => {
+    for (const { file, raw } of workflows) {
+      expect(raw, `${file} must not suppress zizmor findings`).not.toMatch(/zizmor:\s*ignore/i);
+    }
+
+    const ci = workflows.find((w) => w.file === "ci.yml")?.body ?? "";
+    for (const name of [
+      "Lint · Typecheck · Audit · Test · Build · E2E",
+      "Docker Build & Runtime Smoke",
+      "Workflow Security Lint (zizmor · actionlint)",
+    ]) {
+      expect(ci).toContain(`name: ${name}`);
+    }
+
+    const cacheSteps = extractStepBlocks(ci, /uses:\s*actions\/cache@/);
+    expect(cacheSteps).toHaveLength(4);
+    for (const { line, block } of cacheSteps) {
+      expect(
+        block,
+        `ci.yml:${line} actions/cache must skip tag refs via if:`,
+      ).toMatch(/\bif:\s*\$\{\{\s*!startsWith\(github\.ref,\s*'refs\/tags\/'\)\s*\}\}/);
+      expect(
+        block,
+        `ci.yml:${line} actions/cache must set lookup-only on tag refs`,
+      ).toMatch(/\blookup-only:\s*\$\{\{\s*startsWith\(github\.ref,\s*'refs\/tags\/'\)\s*\}\}/);
+    }
+
+    const buildPushSteps = extractStepBlocks(ci, /uses:\s*docker\/build-push-action@/);
+    expect(buildPushSteps).toHaveLength(2);
+    for (const { line, block } of buildPushSteps) {
+      expect(
+        block,
+        `ci.yml:${line} docker/build-push-action cache-to must be guarded against tag refs`,
+      ).toMatch(/\bcache-to:\s*\$\{\{\s*!startsWith\(github\.ref,\s*'refs\/tags\/'\)/);
+    }
+
+    expect(ci).toContain("npm ci --prefer-offline");
+    expect(ci).toContain("npx playwright install chromium");
+    expect(ci).toContain("npx playwright install-deps chromium");
+    expect(ci).toContain("ldd");
+    expect(ci).toContain("~/.cache/ms-playwright");
+    expect(ci).toContain("~/.cache/grype/db");
   });
 
   it("aligns .nvmrc Node major with package.json engines.node and the digest-pinned Dockerfile base", () => {
