@@ -37,8 +37,16 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
 
+      - name: Cache npm dependencies
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
+
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline
 
       - name: Lint, Typecheck & Tenant Isolation Check
         run: npm run lint
@@ -66,8 +74,43 @@ jobs:
       - name: Bundle Size Budget
         run: npm run check:bundle
 
+      - name: Resolve Playwright version
+        id: playwright-version
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: >-
+          echo "version=$(node -p 'require("./package-lock.json").packages["node_modules/@playwright/test"].version')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
+
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install chromium
+
+      - name: Install Playwright system dependencies if needed
+        run: |
+          needs_deps=0
+          checked=0
+          while IFS= read -r -d '' bin; do
+            checked=$((checked + 1))
+            if { ldd "$bin" 2>&1 || true; } | grep -q '=> not found'; then
+              echo "Missing shared library detected for $bin:"
+              ldd "$bin" 2>&1 | grep '=> not found' || true
+              needs_deps=1
+              break
+            fi
+          done < <(find ~/.cache/ms-playwright -type f \( -executable -o -name '*.so*' \) -print0 2>/dev/null)
+          if [ "$checked" -eq 0 ] || [ "$needs_deps" -ne 0 ]; then
+            npx playwright install-deps chromium
+          else
+            echo "Playwright Chromium shared libraries satisfied ($checked binaries checked); skipping install-deps."
+          fi
 
       - name: Playwright Production E2E Suite
         run: npm run test:e2e
@@ -106,10 +149,23 @@ jobs:
           load: true
           tags: toolbox:smoke
           cache-from: type=gha,scope=smoke
-          cache-to: type=gha,mode=max,scope=smoke
+          cache-to: ${{ !startsWith(github.ref, 'refs/tags/') && 'type=gha,mode=max,scope=smoke' || '' }}
 
       - name: Boot container and verify health & auth endpoints
         run: bash .github/scripts/smoke-image.sh toolbox:smoke
+
+      - name: Get UTC date for Grype DB cache key
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        id: grype-date
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Grype vulnerability DB
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/grype/db
+          key: grype-db-${{ runner.os }}-${{ steps.grype-date.outputs.day }}
+          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
 
       # Blocks the merge on a fixed high or critical vulnerability. The same
       # Grype settings scan the published image in scan-image below.
@@ -201,7 +257,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.platform }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+          cache-to: ${{ !startsWith(github.ref, 'refs/tags/') && format('type=gha,mode=max,scope={0}', matrix.platform) || '' }}
           sbom: true
 
       # Pull the pushed digest on its native runner and probe it before
@@ -332,6 +388,19 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Get UTC date for Grype DB cache key
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        id: grype-date
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Grype vulnerability DB
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/grype/db
+          key: grype-db-${{ runner.os }}-${{ steps.grype-date.outputs.day }}
+          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
 
       - name: Scan the image
         id: scan
