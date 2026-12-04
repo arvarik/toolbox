@@ -19,7 +19,12 @@ import {
   extractZipArchive,
 } from "../platform/archive/zip.ts";
 import { __resetAuthRateLimits } from "../platform/routes/authRoutes.ts";
-import { craftRawZip, makeKitSkeleton, setupTwoTenants } from "./testHelpers.ts";
+import {
+  craftRawZip,
+  makeKitSkeleton,
+  setupTwoTenants,
+  type TwoTenantsContext,
+} from "./testHelpers.ts";
 
 function buildRustKitV1(): KitSkeletonV1 {
   return makeKitSkeleton((s) => {
@@ -221,14 +226,16 @@ describe("KitSkeletonV1Schema & Pure node:zlib ZIP Archive Security Invariants",
 
 describe("Personal Kits, Shared Library Fork/Sync, Mode 1 & Mode 2 Archive Round-Trips", () => {
   let app: Express;
+  let tenants: TwoTenantsContext;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     __resetAuthRateLimits();
     app = createApp();
+    tenants = await setupTwoTenants(app, "kits");
   });
 
   it("executes multi-tenant Kits CRUD, Shared Library publish/fork, zero-data-loss v2 sync, Mode 1 collisions, and Mode 2 two-tenant UUID remapping + binary source downloads", async () => {
-    const { aliceAgent, bobAgent, aliceId, bobId } = await setupTwoTenants(app, "kits");
+    const { aliceAgent, bobAgent, aliceId, bobId } = tenants;
 
     const initialShared = await aliceAgent.get("/api/shared-kits").expect(200);
     expect(
@@ -923,5 +930,317 @@ describe("Personal Kits, Shared Library Fork/Sync, Mode 1 & Mode 2 Archive Round
     await expect(
       importKitBackupZip(db, localScope, threeHopZip, { onCollision: "copy" }),
     ).rejects.toThrow(/cycle/i);
+  });
+
+  it("rejects ZIP onCollision=update, preserves forkedVersion & marks RAG dirty on sync, and isolates Sources & Memories CRUD per tenant", async () => {
+    const { aliceAgent, bobAgent, aliceId, bobId, aliceScope } = tenants;
+    const { importKitBackupZip } = await import("../kits/kitExportImport.ts");
+    const { syncKitStructure } = await import("../kits/kitSync.ts");
+    const { ValidationError } = await import("../platform/net/errors.ts");
+    const { getCurrentRagDirtySeq } = await import("../kits/kitsSchema.ts");
+    const {
+      ensureEmbeddingStore,
+      upsertRagChunk,
+    } = await import("../search/hybridSearch.ts");
+
+    ensureEmbeddingStore(db);
+
+    // 1. Backup ZIP onCollision="update" rejection (direct call + /import-backup + /import) + bad multipart handling
+    const baseSkel = makeKitSkeleton((s) => {
+      s.identity.slug = "sources-memories-kit";
+      s.identity.name = "Sources & Memories Kit";
+    });
+    const importedRes = await aliceAgent
+      .post("/api/kits/import-kit")
+      .send({ skeleton: baseSkel })
+      .expect(201);
+    const aliceKitId = importedRes.body.kit.id as string;
+
+    const bobKitRes = await bobAgent
+      .post("/api/kits/import-kit")
+      .send({
+        skeleton: makeKitSkeleton((s) => {
+          s.identity.slug = "bob-isolated-kit";
+          s.identity.name = "Bob Isolated Kit";
+        }),
+      })
+      .expect(201);
+    const bobKitId = bobKitRes.body.kit.id as string;
+
+    const ts = "2026-04-08T12:00:00.000Z";
+    const backupZip = await createZipArchive([
+      { name: "kit.json", data: Buffer.from(JSON.stringify(baseSkel), "utf8") },
+      {
+        name: "userdata.json",
+        data: Buffer.from(
+          JSON.stringify({
+            format: "toolbox-kit-userdata",
+            schemaVersion: 1,
+            exportedAt: ts,
+            originalKitId: aliceKitId,
+          }),
+          "utf8",
+        ),
+      },
+    ]);
+
+    await expect(
+      importKitBackupZip(db, aliceScope, backupZip, { onCollision: "update" as never }),
+    ).rejects.toThrow(ValidationError);
+
+    const zipUpdateBackupRes = await aliceAgent
+      .post("/api/kits/import-backup")
+      .attach("file", backupZip, "backup.toolbox-backup.zip")
+      .field("onCollision", "update")
+      .expect(400);
+    expect(String(zipUpdateBackupRes.body.error?.message ?? "")).toMatch(/update|replace|copy/i);
+
+    const zipUpdateImportRes = await aliceAgent
+      .post("/api/kits/import")
+      .attach("file", backupZip, "backup.toolbox-backup.zip")
+      .field("onCollision", "update")
+      .expect(400);
+    expect(String(zipUpdateImportRes.body.error?.message ?? "")).toMatch(/update|replace|copy/i);
+
+    await aliceAgent
+      .post("/api/kits/import-backup")
+      .attach("wrong_field", backupZip, "backup.zip")
+      .expect(400);
+    await aliceAgent
+      .post("/api/kits/import")
+      .attach("wrong_field", backupZip, "backup.zip")
+      .expect(400);
+    await aliceAgent
+      .post("/api/kits/import-backup")
+      .set("Content-Type", "multipart/form-data; boundary=----badbound")
+      .send("------badbound\r\nmalformed")
+      .expect(400);
+
+    // 2. syncKitStructure preserves existing forkedVersion on local sync & calls markRagDirty on remapped guide notes
+    const firstPillar = baseSkel.pillars[0]!;
+    const firstTopic = firstPillar.topics[0]!;
+    const firstSection = firstPillar.sections[0]!;
+    await aliceAgent
+      .put(`/api/guide-content/${firstPillar.id}/${firstTopic.id}/${firstSection.id}`)
+      .set("X-Toolbox-Kit", aliceKitId)
+      .send({
+        content: "Ownership ensures single-owner heap deallocation without GC.",
+      })
+      .expect(200);
+
+    db.prepare("UPDATE kits SET forked_version = 4 WHERE ownerId = ? AND id = ?").run(
+      aliceId,
+      aliceKitId,
+    );
+
+    const renamedSkeleton = makeKitSkeleton((s) => {
+      s.identity.slug = "sources-memories-kit";
+      s.identity.name = "Sources & Memories Kit v2";
+      s.pillars[0]!.topics[0] = { id: "ownership-v2", name: "Ownership Model v2" };
+      for (const n of s.graph.nodes) {
+        if (n.topicId === firstTopic.id) n.topicId = "ownership-v2";
+      }
+      s.migrations = { nodeAliases: {}, topicAliases: { [firstTopic.id]: "ownership-v2" } };
+    });
+
+    const dirtyBeforeSync = getCurrentRagDirtySeq(aliceId, aliceKitId);
+    const synced = syncKitStructure(db, aliceScope, aliceKitId, renamedSkeleton);
+    expect(synced.remappedCards).toBe(0);
+    expect(synced.clearedOrphanNodeCards).toBe(0);
+    expect(synced.remappedGuideNotes).toBeGreaterThanOrEqual(1);
+    expect(synced.kit.forkedVersion).toBe(4);
+    expect(getCurrentRagDirtySeq(aliceId, aliceKitId)).toBeGreaterThan(dirtyBeforeSync);
+
+    // 3. Scoped Sources & Memories CRUD + RAG/disk cleanup + multi-tenant isolation
+    const uploadRelPath = path.join("src-file-1", "spec.txt");
+    const uploadAbsPath = path.join(kitUploadsDir(aliceId, aliceKitId), uploadRelPath);
+    fs.mkdirSync(path.dirname(uploadAbsPath), { recursive: true });
+    fs.writeFileSync(uploadAbsPath, "Raft leader election spec bytes", "utf8");
+
+    db.prepare(
+      `INSERT INTO kit_sources (id, ownerId, kit_id, kind, title, url, file_path, mime_type, size_bytes)
+       VALUES (?, ?, ?, 'file', ?, NULL, ?, 'text/plain', 31)`,
+    ).run("src-file-1", aliceId, aliceKitId, "Raft Spec File", uploadRelPath);
+    db.prepare(
+      `INSERT INTO kit_sources (id, ownerId, kit_id, kind, title, url, file_path, mime_type, size_bytes)
+       VALUES (?, ?, ?, 'url', ?, 'https://example.com/raft', NULL, 'text/html', 1200)`,
+    ).run("src-url-2", aliceId, aliceKitId, "Raft Web Ref");
+
+    db.prepare(
+      `INSERT INTO kit_source_chunks (id, ownerId, kit_id, source_id, chunk_index, text)
+       VALUES (?, ?, ?, 'src-file-1', ?, ?)`,
+    ).run("sc-1", aliceId, aliceKitId, 0, "Chunk zero: leader completeness invariant.");
+    db.prepare(
+      `INSERT INTO kit_source_chunks (id, ownerId, kit_id, source_id, chunk_index, text)
+       VALUES (?, ?, ?, 'src-file-1', ?, ?)`,
+    ).run("sc-2", aliceId, aliceKitId, 1, "Chunk one: commit index advances safely.");
+
+    await upsertRagChunk(db, aliceScope, {
+      kitId: aliceKitId,
+      kind: "source_chunk",
+      sourceRefId: "sc-1",
+      title: "Raft Spec File",
+      content: "Chunk zero: leader completeness invariant.",
+    });
+    await upsertRagChunk(db, aliceScope, {
+      kitId: aliceKitId,
+      kind: "source_chunk",
+      sourceRefId: "sc-2",
+      title: "Raft Spec File",
+      content: "Chunk one: commit index advances safely.",
+    });
+
+    db.prepare(
+      `INSERT INTO kit_sources (id, ownerId, kit_id, kind, title, url, file_path, mime_type, size_bytes)
+       VALUES ('bob-src-1', ?, ?, 'text', 'Bob Private Note', NULL, NULL, 'text/plain', 10)`,
+    ).run(bobId, bobKitId);
+
+    const mem1Info = db
+      .prepare(
+        `INSERT INTO episodic_memory (ownerId, kit_id, memory_text, importance_score)
+         VALUES (?, ?, 'Prefers formal invariants over analogies', 9)`,
+      )
+      .run(aliceId, aliceKitId);
+    const mem1Id = Number(mem1Info.lastInsertRowid);
+    const mem2Info = db
+      .prepare(
+        `INSERT INTO episodic_memory (ownerId, kit_id, memory_text, importance_score)
+         VALUES (?, ?, 'Reviewed ownership twice', 4)`,
+      )
+      .run(aliceId, aliceKitId);
+    const mem2Id = Number(mem2Info.lastInsertRowid);
+
+    await upsertRagChunk(db, aliceScope, {
+      kitId: aliceKitId,
+      kind: "episodic",
+      sourceRefId: String(mem1Id),
+      title: "Episodic memory",
+      content: "Prefers formal invariants over analogies",
+    });
+
+    const bobMemInfo = db
+      .prepare(
+        `INSERT INTO episodic_memory (ownerId, kit_id, memory_text, importance_score)
+         VALUES (?, ?, 'Bob secret memory', 5)`,
+      )
+      .run(bobId, bobKitId);
+    const bobMemId = Number(bobMemInfo.lastInsertRowid);
+
+    // Bob cannot access Alice's kit sources or memories
+    await bobAgent.get(`/api/kits/${aliceKitId}/sources`).expect(404);
+    await bobAgent.get(`/api/kits/${aliceKitId}/sources/src-file-1`).expect(404);
+    await bobAgent.delete(`/api/kits/${aliceKitId}/sources/src-file-1`).expect(404);
+    await bobAgent.get(`/api/kits/${aliceKitId}/memories`).expect(404);
+    await bobAgent.delete(`/api/kits/${aliceKitId}/memories/${mem1Id}`).expect(404);
+    // Alice cannot access Bob's kit sources or memories
+    await aliceAgent.get(`/api/kits/${bobKitId}/sources`).expect(404);
+    await aliceAgent.delete(`/api/kits/${bobKitId}/memories/${bobMemId}`).expect(404);
+
+    // List & get source details
+    const listSrcRes = await aliceAgent.get(`/api/kits/${aliceKitId}/sources`).expect(200);
+    expect(listSrcRes.body.sources).toHaveLength(2);
+    const fileSrcSummary = (listSrcRes.body.sources as Array<Record<string, unknown>>).find(
+      (s) => s.id === "src-file-1",
+    );
+    const urlSrcSummary = (listSrcRes.body.sources as Array<Record<string, unknown>>).find(
+      (s) => s.id === "src-url-2",
+    );
+    expect(fileSrcSummary).toMatchObject({
+      id: "src-file-1",
+      kitId: aliceKitId,
+      kind: "file",
+      title: "Raft Spec File",
+      url: null,
+      mimeType: "text/plain",
+      sizeBytes: 31,
+      hasFile: true,
+      chunkCount: 2,
+    });
+    expect(urlSrcSummary).toMatchObject({
+      id: "src-url-2",
+      kitId: aliceKitId,
+      kind: "url",
+      hasFile: false,
+      chunkCount: 0,
+    });
+
+    const detailSrcRes = await aliceAgent
+      .get(`/api/kits/${aliceKitId}/sources/src-file-1`)
+      .expect(200);
+    expect(detailSrcRes.body.source.id).toBe("src-file-1");
+    expect(detailSrcRes.body.chunks).toEqual([
+      { id: "sc-1", sourceId: "src-file-1", chunkIndex: 0, text: "Chunk zero: leader completeness invariant." },
+      { id: "sc-2", sourceId: "src-file-1", chunkIndex: 1, text: "Chunk one: commit index advances safely." },
+    ]);
+    await aliceAgent.get(`/api/kits/${aliceKitId}/sources/missing-id`).expect(404);
+
+    // Delete source deletes DB chunks, RAG/FTS rows, disk upload file/dir, and marks RAG dirty
+    const dirtyBeforeDelSrc = getCurrentRagDirtySeq(aliceId, aliceKitId);
+    const delSrcRes = await aliceAgent
+      .delete(`/api/kits/${aliceKitId}/sources/src-file-1`)
+      .expect(200);
+    expect(delSrcRes.body).toEqual({ ok: true });
+    expect(fs.existsSync(uploadAbsPath)).toBe(false);
+    expect(
+      db
+        .prepare("SELECT id FROM kit_sources WHERE ownerId = ? AND id = 'src-file-1'")
+        .get(aliceId),
+    ).toBeUndefined();
+    expect(
+      db
+        .prepare("SELECT id FROM kit_source_chunks WHERE ownerId = ? AND source_id = 'src-file-1'")
+        .all(aliceId),
+    ).toHaveLength(0);
+    expect(
+      db
+        .prepare("SELECT chunk_id FROM rag_chunks WHERE ownerId = ? AND kit_id = ? AND kind = 'source_chunk'")
+        .all(aliceId, aliceKitId),
+    ).toHaveLength(0);
+    expect(
+      db
+        .prepare("SELECT chunk_id FROM rag_chunks_fts WHERE rag_chunks_fts MATCH 'completeness'")
+        .all(),
+    ).toHaveLength(0);
+    expect(getCurrentRagDirtySeq(aliceId, aliceKitId)).toBeGreaterThan(dirtyBeforeDelSrc);
+
+    // Memories CRUD + RAG cleanup
+    const listMemRes = await aliceAgent.get(`/api/kits/${aliceKitId}/memories`).expect(200);
+    expect(listMemRes.body.memories).toHaveLength(2);
+    expect(listMemRes.body.memories[0]).toMatchObject({
+      id: mem1Id,
+      kitId: aliceKitId,
+      memoryText: "Prefers formal invariants over analogies",
+      importanceScore: 9,
+    });
+    expect(listMemRes.body.memories[1].id).toBe(mem2Id);
+
+    await aliceAgent.delete(`/api/kits/${aliceKitId}/memories/not-a-number`).expect(404);
+    await aliceAgent.delete(`/api/kits/${aliceKitId}/memories/999999`).expect(404);
+
+    const dirtyBeforeDelMem = getCurrentRagDirtySeq(aliceId, aliceKitId);
+    const delMemRes = await aliceAgent
+      .delete(`/api/kits/${aliceKitId}/memories/${mem1Id}`)
+      .expect(200);
+    expect(delMemRes.body).toEqual({ ok: true });
+    expect(
+      db
+        .prepare("SELECT id FROM episodic_memory WHERE ownerId = ? AND kit_id = ?")
+        .all(aliceId, aliceKitId)
+        .map((r) => (r as { id: number }).id),
+    ).toEqual([mem2Id]);
+    expect(
+      db
+        .prepare("SELECT chunk_id FROM rag_chunks WHERE ownerId = ? AND kit_id = ? AND kind = 'episodic'")
+        .all(aliceId, aliceKitId),
+    ).toHaveLength(0);
+    expect(getCurrentRagDirtySeq(aliceId, aliceKitId)).toBeGreaterThan(dirtyBeforeDelMem);
+
+    // Confirm Bob's source & memory remain untouched
+    expect(
+      db.prepare("SELECT id FROM kit_sources WHERE ownerId = ? AND kit_id = ?").all(bobId, bobKitId),
+    ).toHaveLength(1);
+    expect(
+      db.prepare("SELECT id FROM episodic_memory WHERE ownerId = ? AND kit_id = ?").all(bobId, bobKitId),
+    ).toHaveLength(1);
   });
 });

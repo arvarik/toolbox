@@ -80,12 +80,14 @@ userAiSettingsRouter.post(
 userAiSettingsRouter.post(
   "/endpoints/test",
   asyncHandler(async (req, res) => {
+    const scope = scopeOf(req);
     const { baseUrl, apiKey } = (req.body ?? {}) as {
       baseUrl?: string;
       apiKey?: string;
     };
     const allowPrivate = canUsePrivateEndpoint({
       isAdmin: req.principal?.user.role === "admin",
+      scope,
     });
     const normalized = await validateEndpointBaseUrl(baseUrl, { allowPrivate });
     try {

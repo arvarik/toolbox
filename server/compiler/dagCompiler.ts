@@ -246,8 +246,13 @@ export function normalizeTopics(
   const used = new Set<string>();
   return raw.map((t, tIdx) => {
     const topicId = uniqueSlug(t.id || t.name, `${pillarId}-topic-${tIdx + 1}`, used);
-    if (t.id) topicRawToLocation.set(t.id.trim().toLowerCase(), { pillarId, topicId });
-    topicRawToLocation.set(topicId, { pillarId, topicId });
+    const rawTopicKey = t.id.trim().toLowerCase();
+    if (rawTopicKey && !topicRawToLocation.has(rawTopicKey)) {
+      topicRawToLocation.set(rawTopicKey, { pillarId, topicId });
+    }
+    if (!topicRawToLocation.has(topicId)) {
+      topicRawToLocation.set(topicId, { pillarId, topicId });
+    }
     return {
       id: topicId,
       name: t.name.trim().slice(0, 120) || `Topic ${tIdx + 1}`,
@@ -338,8 +343,13 @@ function normalizePillars(rawPillars: z.infer<typeof MacroBlueprintLlmSchema>["p
       `pillar-${idx + 1}`,
       usedPillarIds,
     );
-    if (rp.id) pillarRawToId.set(rp.id.trim().toLowerCase(), pillarId);
-    pillarRawToId.set(pillarId, pillarId);
+    const rawPillarKey = rp.id.trim().toLowerCase();
+    if (rawPillarKey && !pillarRawToId.has(rawPillarKey)) {
+      pillarRawToId.set(rawPillarKey, pillarId);
+    }
+    if (!pillarRawToId.has(pillarId)) {
+      pillarRawToId.set(pillarId, pillarId);
+    }
 
     const sections = normalizeSections(rp.sections, DEFAULT_SECTION_LENSES);
     const rawTopics =
@@ -673,8 +683,13 @@ function normalizeNodesAndTracks({
 
   const stagedNodes = sourceNodes.map((rn, idx) => {
     const canonicalId = uniqueSlug(rn.id || rn.name, `concept-${idx + 1}`, usedNodeIds);
-    if (rn.id) nodeRawToId.set(rn.id.trim().toLowerCase(), canonicalId);
-    nodeRawToId.set(canonicalId, canonicalId);
+    const rawNodeKey = rn.id.trim().toLowerCase();
+    if (rawNodeKey && !nodeRawToId.has(rawNodeKey)) {
+      nodeRawToId.set(rawNodeKey, canonicalId);
+    }
+    if (!nodeRawToId.has(canonicalId)) {
+      nodeRawToId.set(canonicalId, canonicalId);
+    }
 
     const node = normalizeNode(rn, idx, canonicalId, place, { name: "Concept", summary: "Core concept in" });
     return { node, rawPrereqs: rn.prereqIds };
@@ -868,20 +883,33 @@ export async function compileKitDag(input: CompileKitDagInput): Promise<CompileK
 
   const bibliography = hydrateBibliography(input.pool, pass2.citedSourceIds);
 
+  const suggestedTitle = input.suggestedTitle?.trim().slice(0, 100);
   const kitName =
+    suggestedTitle ||
     pass1.identity.name.trim().slice(0, 100) ||
-    input.suggestedTitle?.trim().slice(0, 100) ||
     cleanTopic.slice(0, 80);
   const kitSlug = toSlugId(pass1.identity.slug || kitName, "custom-study-kit");
   const kitColor = pass1.identity.color.trim() || "#006a91";
   const kitIcon =
-    pass1.identity.icon.trim().slice(0, 16) ||
     input.suggestedIcon?.trim().slice(0, 16) ||
+    pass1.identity.icon.trim().slice(0, 16) ||
     "📚";
+
+  const effectiveCapabilities: KitSkeletonV1["capabilities"] = {
+    canvas: input.suggestedCapabilities?.canvas ?? pass1.capabilities.canvas,
+    calculator:
+      input.suggestedCapabilities?.calculator ?? Boolean(pass1.capabilities.calculator),
+    webResearchDefault:
+      input.suggestedCapabilities?.webResearchDefault ??
+      Boolean(pass1.capabilities.webResearchDefault),
+    enableSvgDiagrams:
+      input.suggestedCapabilities?.enableSvgDiagrams ??
+      Boolean(pass1.capabilities.enableSvgDiagrams),
+  };
 
   const usedTemplateIds = new Set<string>();
   const canvasConfig: KitSkeletonV1["canvasConfig"] =
-    pass1.capabilities.canvas !== "none" && pass1.canvasConfig
+    effectiveCapabilities.canvas !== "none" && pass1.canvasConfig
       ? {
           components: pass1.canvasConfig.components.slice(0, 24).map((c, idx) => ({
             type: toSlugId(c.type || c.name, `comp-${idx + 1}`),
@@ -925,8 +953,8 @@ export async function compileKitDag(input: CompileKitDagInput): Promise<CompileK
       slug: kitSlug,
       name: kitName,
       description:
-        pass1.identity.description.trim().slice(0, 600) ||
         input.suggestedDescription?.trim().slice(0, 600) ||
+        pass1.identity.description.trim().slice(0, 600) ||
         `Structured Study Kit for ${kitName}.`,
       icon: kitIcon,
       color: kitColor,
@@ -935,12 +963,7 @@ export async function compileKitDag(input: CompileKitDagInput): Promise<CompileK
         new Set(pass1.identity.tags.map((t) => t.trim().toLowerCase().slice(0, 40)).filter(Boolean)),
       ).slice(0, 10),
     },
-    capabilities: {
-      canvas: pass1.capabilities.canvas,
-      calculator: Boolean(pass1.capabilities.calculator),
-      webResearchDefault: Boolean(pass1.capabilities.webResearchDefault),
-      enableSvgDiagrams: Boolean(pass1.capabilities.enableSvgDiagrams),
-    },
+    capabilities: effectiveCapabilities,
     tutor: {
       rolePrompt:
         pass1.tutor.rolePrompt.trim() ||
@@ -1150,6 +1173,17 @@ export async function refineBlueprint({
   });
 
   const newBib = hydrateBibliography(pool, refined.citedSourceIds);
+  const existingBibKeys = new Set(
+    normalizedDraft.bibliography.map((b) => b.url ?? `title:${b.title.toLowerCase()}`),
+  );
+  const mergedBib = [...normalizedDraft.bibliography];
+  for (const item of newBib) {
+    const key = item.url ?? `title:${item.title.toLowerCase()}`;
+    if (!existingBibKeys.has(key)) {
+      existingBibKeys.add(key);
+      mergedBib.push(item);
+    }
+  }
   const nextName = refined.identity.name.trim().slice(0, 100) || normalizedDraft.identity.name;
 
   const skeleton = verifyKitSkeleton({
@@ -1177,7 +1211,7 @@ export async function refineBlueprint({
     },
     pillars,
     graph: { nodes, edges: dagRepair.edges, tracks },
-    bibliography: newBib.length > 0 ? newBib : normalizedDraft.bibliography,
+    bibliography: mergedBib,
   });
 
   return { skeleton, citedSourceIds: refined.citedSourceIds, dagRepair };

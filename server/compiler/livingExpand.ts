@@ -163,10 +163,20 @@ export async function expandLivingKit(
 
   // ── 1. Additive Pillar & Topic Merge (100% of existing IDs untouched)
   const usedPillarIds = new Set(existingSkeleton.pillars.map((p) => p.id));
-  const pillarRawToId = new Map(existingSkeleton.pillars.map((p) => [p.id, p.id]));
+  const pillarRawToId = new Map<string, string>();
+  for (const p of existingSkeleton.pillars) {
+    pillarRawToId.set(p.id, p.id);
+    if (!pillarRawToId.has(p.id.toLowerCase())) pillarRawToId.set(p.id.toLowerCase(), p.id);
+  }
   const topicRawToLocation = new Map<string, { pillarId: string; topicId: string }>();
   for (const p of existingSkeleton.pillars) {
-    for (const t of p.topics) topicRawToLocation.set(t.id, { pillarId: p.id, topicId: t.id });
+    for (const t of p.topics) {
+      topicRawToLocation.set(t.id, { pillarId: p.id, topicId: t.id });
+      const lower = t.id.toLowerCase();
+      if (!topicRawToLocation.has(lower)) {
+        topicRawToLocation.set(lower, { pillarId: p.id, topicId: t.id });
+      }
+    }
   }
 
   const addedPillarIds: string[] = [];
@@ -191,10 +201,13 @@ export async function expandLivingKit(
         `${targetPillar.id}-exp-topic-${i + 1}`,
         usedTopicsInPillar,
       );
-      if (rt.id) {
-        topicRawToLocation.set(rt.id.trim().toLowerCase(), { pillarId: targetPillar.id, topicId });
+      const rawTopicKey = rt.id.trim().toLowerCase();
+      if (rawTopicKey && !topicRawToLocation.has(rawTopicKey)) {
+        topicRawToLocation.set(rawTopicKey, { pillarId: targetPillar.id, topicId });
       }
-      topicRawToLocation.set(topicId, { pillarId: targetPillar.id, topicId });
+      if (!topicRawToLocation.has(topicId)) {
+        topicRawToLocation.set(topicId, { pillarId: targetPillar.id, topicId });
+      }
       targetPillar.topics.push({
         id: topicId,
         name: rt.name.trim().slice(0, 120),
@@ -231,8 +244,13 @@ export async function expandLivingKit(
       `expanded-pillar-${idx + 1}`,
       usedPillarIds,
     );
-    if (rp.id) pillarRawToId.set(rp.id.trim().toLowerCase(), pillarId);
-    pillarRawToId.set(pillarId, pillarId);
+    const rawPillarKey = rp.id.trim().toLowerCase();
+    if (rawPillarKey && !pillarRawToId.has(rawPillarKey)) {
+      pillarRawToId.set(rawPillarKey, pillarId);
+    }
+    if (!pillarRawToId.has(pillarId)) {
+      pillarRawToId.set(pillarId, pillarId);
+    }
 
     const sections = normalizeSections(rp.sections, defaultSectionsTemplate);
     const sourceTopics =
@@ -269,7 +287,11 @@ export async function expandLivingKit(
 
   // ── 2. Additive Concept Nodes & Prerequisite Edges
   const usedNodeIds = new Set(existingSkeleton.graph.nodes.map((n) => n.id));
-  const nodeRawToId = new Map(existingSkeleton.graph.nodes.map((n) => [n.id, n.id]));
+  const nodeRawToId = new Map<string, string>();
+  for (const n of existingSkeleton.graph.nodes) {
+    nodeRawToId.set(n.id, n.id);
+    if (!nodeRawToId.has(n.id.toLowerCase())) nodeRawToId.set(n.id.toLowerCase(), n.id);
+  }
 
   const fallbackNewPillar =
     (addedPillarIds[0] ? mergedPillarById.get(addedPillarIds[0]) : undefined) ??
@@ -302,8 +324,13 @@ export async function expandLivingKit(
   };
   sourceNewNodes.forEach((rn, idx) => {
     const nodeId = uniqueSlug(rn.id || rn.name, `exp-concept-${idx + 1}`, usedNodeIds);
-    if (rn.id) nodeRawToId.set(rn.id.trim().toLowerCase(), nodeId);
-    nodeRawToId.set(nodeId, nodeId);
+    const rawNodeKey = rn.id.trim().toLowerCase();
+    if (rawNodeKey && !nodeRawToId.has(rawNodeKey)) {
+      nodeRawToId.set(rawNodeKey, nodeId);
+    }
+    if (!nodeRawToId.has(nodeId)) {
+      nodeRawToId.set(nodeId, nodeId);
+    }
 
     const labels = { name: "Expanded Concept", summary: "Expanded concept in" };
     addedNodes.push(normalizeNode(rn, idx, nodeId, place, labels));
@@ -401,6 +428,8 @@ export async function expandLivingKit(
   const affectedPillarIds = Array.from(new Set(addedNodes.map((n) => n.pillarId)));
   let jobId: string | null = null;
   if (affectedPillarIds.length > 0 && addedNodeIds.length > 0) {
+    recoverOrphanedRunningJobs(db, { ownerId: scope.ownerId, kitId: existingKit.id });
+
     const firstAffectedPillar = mergedPillarById.get(affectedPillarIds[0]);
     db.prepare(
       "UPDATE kits SET status = 'seeding', status_detail = ?, updated_at = datetime('now') WHERE ownerId = ? AND id = ?",
@@ -409,8 +438,6 @@ export async function expandLivingKit(
       scope.ownerId,
       existingKit.id,
     );
-
-    recoverOrphanedRunningJobs(db, { ownerId: scope.ownerId, kitId: existingKit.id });
 
     jobId = enqueueKitSeedJob(db, scope, {
       kitId: existingKit.id,

@@ -1,11 +1,12 @@
 // @vitest-environment node
+import fs from "node:fs";
 import type { Express } from "express";
 import type request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { validateGraph, verifyKitSkeleton } from "../../shared/kits/kitSkeleton.ts";
 import type { Scope } from "../platform/tenancy/scope.ts";
-import { makeDefaultTutor, setupTwoTenants } from "./testHelpers.ts";
+import { makeDefaultTutor, makeKitSkeleton, setupTwoTenants } from "./testHelpers.ts";
 
 process.env.MOCK_LOCAL_EMBEDDER = "1";
 
@@ -64,6 +65,7 @@ const { __resetHostGuard } = await import("../platform/net/hostGuard.ts");
 const { extractPdfText, MAX_PDF_UPLOAD_BYTES } = await import("../platform/workers/cpuHost.ts");
 const {
   chunkTextByWords,
+  commitStagedSourcesToKit,
   loadStagedSources,
   stageRawTextSource,
   stageUploadedFile,
@@ -91,11 +93,14 @@ const {
   commitCompiledKit,
   getKitSeedStatus,
   PillarSeedLlmSchema,
+  recoverOrphanedRunningJobs,
   resumePendingSeedJobs,
   runSeedKitJob,
+  SEED_KIT_JOB_KIND,
 } = await import("../compiler/seedHydrator.ts");
+const { deleteOwnedKit, kitUploadsDir } = await import("../kits/kitService.ts");
 const { expandLivingKit, LivingExpandLlmSchema } = await import("../compiler/livingExpand.ts");
-const { hybridSearch } = await import("../search/hybridSearch.ts");
+const { hybridSearch, upsertRagChunk } = await import("../search/hybridSearch.ts");
 
 function buildMinimalPdfBuffer(pageStrings: string[]): Buffer {
   const fontObjId = 3 + pageStrings.length * 2;
@@ -928,5 +933,296 @@ describe("Deep Research Kit Compiler, Worker PDF Extraction, Tarjan SCC Repair, 
       .send({ prompt: "Add Log Compaction & InstallSnapshot RPC" })
       .expect(200);
     expect(expandRes.body.addedPillarIds).toContain("log-compaction");
+  });
+
+  it("8. covers seeder excludeKinds recovery, concurrent expand during seed, manual guide note protection, retry kick, deleteOwnedKit job cancellation, Stage 2 overrides, bibliography merge, livingExpand slug collision, and staged file rollback", async () => {
+    const pool = await buildVerifiedSourcePool({
+      topicPrompt: "Raft Consensus",
+      depth: "standard",
+      enableWebResearch: true,
+      scope: aliceScope,
+    });
+
+    // (a) compileKitDag Stage 2 explicit overrides (including canvas: "none" omitting canvasConfig)
+    const overridden = await compileKitDag({
+      topicPrompt: "Raft Consensus",
+      depth: "standard",
+      pool,
+      scope: aliceScope,
+      suggestedTitle: "Stage 2 Override Title",
+      suggestedIcon: "🔬",
+      suggestedDescription: "Explicit Stage 2 description override.",
+      suggestedCapabilities: {
+        canvas: "none",
+        calculator: true,
+        webResearchDefault: false,
+        enableSvgDiagrams: false,
+      },
+    });
+    expect(overridden.skeleton.identity.name).toBe("Stage 2 Override Title");
+    expect(overridden.skeleton.identity.slug).toBe("raft-consensus-systems");
+    expect(overridden.skeleton.identity.icon).toBe("🔬");
+    expect(overridden.skeleton.identity.description).toBe("Explicit Stage 2 description override.");
+    expect(overridden.skeleton.capabilities).toEqual({
+      canvas: "none",
+      calculator: true,
+      webResearchDefault: false,
+      enableSvgDiagrams: false,
+    });
+    expect(overridden.skeleton.canvasConfig).toBeUndefined();
+
+    // (b) refineBlueprint preserves prior bibliography citations alongside newly cited sources
+    const draftWithPriorBib = verifyKitSkeleton({
+      ...overridden.skeleton,
+      bibliography: [
+        {
+          id: "S90",
+          title: "Legacy Consensus Monograph",
+          url: "https://example.org/legacy-monograph",
+          snippet: "Existing bibliography citation.",
+        },
+      ],
+    });
+    const refinedMerged = await refineBlueprint({
+      draftSkeleton: draftWithPriorBib,
+      instruction: "Add a ReadIndex pillar",
+      pool,
+      scope: aliceScope,
+    });
+    expect(refinedMerged.skeleton.bibliography.some((b) => b.title === "Legacy Consensus Monograph")).toBe(true);
+    expect(
+      refinedMerged.skeleton.bibliography.some((b) => b.url === "https://raft.github.io/raft.pdf"),
+    ).toBe(true);
+
+    // (c) recoverOrphanedRunningJobs with excludeKinds fails non-seed jobs without aborting seed jobs
+    const compiled = await compileKitDag({
+      topicPrompt: "Raft Consensus",
+      depth: "standard",
+      pool,
+      scope: aliceScope,
+    });
+    const recKit = await commitCompiledKit(db, aliceScope, {
+      skeleton: {
+        ...compiled.skeleton,
+        identity: { ...compiled.skeleton.identity, slug: "recover-exclude-kit", name: "Recover Exclude Kit" },
+      },
+      runSeederInBackground: false,
+    });
+    db.prepare("UPDATE jobs SET status = 'running' WHERE id = ?").run(recKit.jobId);
+    const nonSeedJobId = `non-seed-${Date.now()}`;
+    db.prepare(
+      "INSERT INTO jobs (id, kind, ownerId, payload, status) VALUES (?, 'ephemeral_other_job', ?, '{}', 'running')",
+    ).run(nonSeedJobId, aliceId);
+
+    const recovered = recoverOrphanedRunningJobs(db, { excludeKinds: [SEED_KIT_JOB_KIND] });
+    expect(recovered.recoveredJobIds).toContain(nonSeedJobId);
+    expect(recovered.recoveredJobIds).not.toContain(recKit.jobId);
+    expect((db.prepare("SELECT status FROM jobs WHERE id = ?").get(nonSeedJobId) as { status: string }).status).toBe(
+      "failed",
+    );
+    expect((db.prepare("SELECT status FROM jobs WHERE id = ?").get(recKit.jobId) as { status: string }).status).toBe(
+      "running",
+    );
+    await resumePendingSeedJobs(db, { awaitCompletion: true });
+    expect(getKitSeedStatus(db, aliceScope, recKit.kit.id).status).toBe("ready");
+
+    // (d) Concurrent expandLivingKit mid-run prevents premature job completion; (e) Manual note survives baselineGuideNotes
+    const concKit = await commitCompiledKit(db, aliceScope, {
+      skeleton: {
+        ...compiled.skeleton,
+        identity: { ...compiled.skeleton.identity, slug: "concurrent-expand-seed", name: "Concurrent Expand Seed" },
+      },
+      runSeederInBackground: false,
+    });
+    db.prepare(
+      `INSERT INTO guide_content (ownerId, kit_id, pillar_id, topic_id, section_id, content, committed_at)
+       VALUES (?, ?, 'leader-election', 'logical-terms', 'invariants', 'Manual bespoke note MUST survive', datetime('now'))
+       ON CONFLICT(ownerId, kit_id, pillar_id, topic_id, section_id) DO UPDATE SET content = excluded.content`,
+    ).run(aliceId, concKit.kit.id);
+    await upsertRagChunk(db, aliceScope, {
+      kitId: concKit.kit.id,
+      kind: "guide",
+      sourceRefId: "leader-election:logical-terms:invariants",
+      title: "logical-terms — invariants",
+      content: "Manual bespoke note MUST survive",
+    });
+
+    let triggeredConcurrentExpand = false;
+    try {
+      structuredHandlerRef.current = async (opts) => {
+        if (opts.feature === "compiler.seedPillar" && !triggeredConcurrentExpand) {
+          triggeredConcurrentExpand = true;
+          await expandLivingKit(db, aliceScope, {
+            slugOrId: concKit.kit.id,
+            prompt: "Add Log Compaction & InstallSnapshot RPC",
+            runSeederInBackground: false,
+          });
+        }
+        return defaultFeatureMock(opts);
+      };
+      await runSeedKitJob(db, concKit.jobId);
+    } finally {
+      structuredHandlerRef.current = defaultFeatureMock;
+    }
+
+    const concStatus = getKitSeedStatus(db, aliceScope, concKit.kit.id);
+    expect(concStatus.status).toBe("ready");
+    expect(concStatus.job?.status).toBe("done");
+    expect(concStatus.job?.progress.completedPillarIds).toEqual(
+      expect.arrayContaining(["leader-election", "log-replication", "log-compaction"]),
+    );
+
+    const preservedGuide = db
+      .prepare(
+        `SELECT content FROM guide_content
+         WHERE ownerId = ? AND kit_id = ? AND pillar_id = 'leader-election' AND topic_id = 'logical-terms' AND section_id = 'invariants'`,
+      )
+      .get(aliceId, concKit.kit.id) as { content: string };
+    expect(preservedGuide.content).toBe("Manual bespoke note MUST survive");
+    const preservedRag = db
+      .prepare(
+        `SELECT content FROM rag_chunks WHERE ownerId = ? AND kit_id = ? AND kind = 'guide' AND source_ref_id = 'leader-election:logical-terms:invariants'`,
+      )
+      .get(aliceId, concKit.kit.id) as { content: string };
+    expect(preservedRag.content).toBe("Manual bespoke note MUST survive");
+    expect(
+      db.prepare("SELECT chunk_id FROM rag_chunks_fts WHERE rag_chunks_fts MATCH 'bespoke'").all().length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // (f) livingExpand colliding node slug preserves existing ID in nodeRawToId for prereq resolution
+    try {
+      structuredHandlerRef.current = (opts) => {
+        if (opts.feature === "compiler.livingExpand") {
+          return {
+            newPillars: [],
+            topicAdditionsToExistingPillars: [],
+            newNodes: [
+              {
+                id: "raft-terms",
+                name: "Colliding Terms Node",
+                pillarId: "leader-election",
+                topicId: "logical-terms",
+                summary: "Collides with existing node id raft-terms.",
+                keywords: ["term"],
+                components: [],
+                prereqIds: [],
+              },
+              {
+                id: "epoch-fence",
+                name: "Epoch Fence",
+                pillarId: "leader-election",
+                topicId: "logical-terms",
+                summary: "Depends on existing raft-terms.",
+                keywords: ["epoch"],
+                components: [],
+                prereqIds: ["raft-terms"],
+              },
+            ],
+            newTracks: [],
+            citedSourceIds: [],
+          };
+        }
+        return defaultFeatureMock(opts);
+      };
+      const collisionExpand = await expandLivingKit(db, aliceScope, {
+        slugOrId: concKit.kit.id,
+        prompt: "Add epoch fence depending on raft-terms",
+        runSeederInBackground: false,
+      });
+      expect(collisionExpand.addedNodeIds).toContain("epoch-fence");
+      expect(collisionExpand.kit.skeleton.graph.edges).toEqual(
+        expect.arrayContaining([{ from: "raft-terms", to: "epoch-fence" }]),
+      );
+    } finally {
+      structuredHandlerRef.current = defaultFeatureMock;
+    }
+
+    // (g) Transient error retry kick (autoRetry: true, retryDelayMs: 20) recovers automatically
+    const retryKit = await commitCompiledKit(db, aliceScope, {
+      skeleton: makeKitSkeleton((s) => {
+        s.identity.slug = "transient-retry-kit";
+        s.identity.name = "Transient Retry Kit";
+      }),
+      runSeederInBackground: false,
+    });
+    let failedOnce = false;
+    try {
+      structuredHandlerRef.current = (opts) => {
+        if (opts.feature === "compiler.seedPillar" && !failedOnce) {
+          failedOnce = true;
+          throw new Error("transient upstream 429");
+        }
+        return defaultFeatureMock(opts);
+      };
+      await expect(
+        runSeedKitJob(db, retryKit.jobId, { autoRetry: true, retryDelayMs: 25 }),
+      ).rejects.toThrow(/transient upstream 429/);
+
+      const afterFirstErr = getKitSeedStatus(db, aliceScope, retryKit.kit.id);
+      expect(afterFirstErr.job?.status).toBe("queued");
+      expect(afterFirstErr.job?.attempts).toBe(1);
+
+      await vi.waitFor(
+        () => {
+          expect(getKitSeedStatus(db, aliceScope, retryKit.kit.id).status).toBe("ready");
+        },
+        { timeout: 3_000 },
+      );
+    } finally {
+      structuredHandlerRef.current = defaultFeatureMock;
+    }
+
+    // (h) deleteOwnedKit cancels queued & in-flight seed_kit_pillars jobs
+    const queuedDelKit = await commitCompiledKit(db, aliceScope, {
+      skeleton: makeKitSkeleton((s) => {
+        s.identity.slug = "delete-queued-job-kit";
+        s.identity.name = "Delete Queued Job Kit";
+      }),
+      runSeederInBackground: false,
+    });
+    deleteOwnedKit(db, aliceScope, queuedDelKit.kit.id);
+    expect(
+      db.prepare("SELECT status, lastError FROM jobs WHERE id = ?").get(queuedDelKit.jobId),
+    ).toMatchObject({ status: "failed", lastError: "Kit deleted" });
+
+    const midDelKit = await commitCompiledKit(db, aliceScope, {
+      skeleton: makeKitSkeleton((s) => {
+        s.identity.slug = "delete-midrun-job-kit";
+        s.identity.name = "Delete Midrun Job Kit";
+      }),
+      runSeederInBackground: false,
+    });
+    let deletedMidRun = false;
+    try {
+      structuredHandlerRef.current = (opts) => {
+        if (opts.feature === "compiler.seedPillar" && !deletedMidRun) {
+          deletedMidRun = true;
+          deleteOwnedKit(db, aliceScope, midDelKit.kit.id);
+        }
+        return defaultFeatureMock(opts);
+      };
+      await runSeedKitJob(db, midDelKit.jobId);
+    } finally {
+      structuredHandlerRef.current = defaultFeatureMock;
+    }
+    expect(
+      db.prepare("SELECT status, lastError FROM jobs WHERE id = ?").get(midDelKit.jobId),
+    ).toMatchObject({ status: "failed", lastError: "Kit deleted" });
+
+    // (i) commitStagedSourcesToKit rolls back copied files if SQLite commit fails
+    const stagedForRollback = await stageUploadedFile(aliceScope, {
+      originalname: "rollback-spec.txt",
+      mimetype: "text/plain",
+      buffer: Buffer.from("Temporary source content that must be cleaned up on DB failure."),
+    });
+    const loadedRollback = loadStagedSources(aliceScope, [stagedForRollback.stagedId]);
+    const failingKitId = "nonexistent-fk-kit-id";
+    await expect(
+      commitStagedSourcesToKit(db, aliceScope, failingKitId, loadedRollback),
+    ).rejects.toThrow();
+
+    const destParent = kitUploadsDir(aliceId, failingKitId);
+    const remainingEntries = fs.existsSync(destParent) ? fs.readdirSync(destParent) : [];
+    expect(remainingEntries).toEqual([]);
   });
 });

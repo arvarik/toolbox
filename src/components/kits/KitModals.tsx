@@ -362,7 +362,11 @@ export function ImportKitModal({
     }
     setSelectedFile(file);
     const lower = file.name.toLowerCase();
-    if (lower.endsWith(".zip")) {
+    const looksLikeZip =
+      lower.endsWith(".zip") ||
+      file.type === "application/zip" ||
+      file.type === "application/x-zip-compressed";
+    if (looksLikeZip) {
       setIsZip(true);
       setParsedJson(null);
       setCollisionChoice("copy");
@@ -488,11 +492,15 @@ export function ImportKitModal({
 
           {(
             [
-              {
-                id: "update" as const,
-                title: "Update Curriculum Preserving My Progress",
-                desc: "Merges new pillars, topics, starter cards, and drills idempotently while keeping 100% of your FSRS schedules, edits, and notes.",
-              },
+              ...(!isZip
+                ? [
+                    {
+                      id: "update" as const,
+                      title: "Update Curriculum Preserving My Progress",
+                      desc: "Merges new pillars, topics, starter cards, and drills idempotently while keeping 100% of your FSRS schedules, edits, and notes.",
+                    },
+                  ]
+                : []),
               {
                 id: "copy" as const,
                 title: "Import as Separate Copy",

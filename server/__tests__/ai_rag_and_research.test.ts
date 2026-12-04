@@ -1344,4 +1344,320 @@ describe("AI Capability Router, Per-User BYOK, Hybrid RAG (FTS5 + sqlite-vec), S
       __resetAppRateLimits();
     }
   });
+
+  it("13. serializes RAG sync, prevents FTS5/TOCTOU races, reflects custom/BYOK in config/models, and meters test endpoints", async () => {
+    const { getCurrentRagDirtySeq } = await import("../kits/kitsSchema.ts");
+    const {
+      markRagDirty,
+      syncDomainSourcesToRag,
+      upsertRagChunksBatch,
+    } = await import("../search/hybridSearch.ts");
+    const { sealCredential } = await import("../platform/crypto/secretBox.ts");
+    const {
+      canUsePrivateEndpoint,
+      getAdminAiSettingsView,
+      updateAdminAiSettings,
+      updateUserByokSettings,
+    } = await import("../platform/ai/aiSettingsService.ts");
+    const { makeKitSkeleton } = await import("./testHelpers.ts");
+
+    ensureEmbeddingStore(db);
+
+    // (a) Concurrent first-time upsertRagChunksBatch calls on the same chunk_id succeed without FTS5 rowid collisions
+    await Promise.all([
+      upsertRagChunksBatch(db, aliceScope, [
+        {
+          kitId: aliceKit1Id,
+          kind: "guide",
+          sourceRefId: "conc-fts:slot:one",
+          title: "Concurrency Slot",
+          content: "First concurrent FTS5 insert payload",
+        },
+      ]),
+      upsertRagChunksBatch(db, aliceScope, [
+        {
+          kitId: aliceKit1Id,
+          kind: "guide",
+          sourceRefId: "conc-fts:slot:one",
+          title: "Concurrency Slot",
+          content: "Second concurrent FTS5 insert payload",
+        },
+      ]),
+    ]);
+    const concChunkId = `${aliceId}:${aliceKit1Id}:guide:conc-fts:slot:one`;
+    const concRag = db
+      .prepare("SELECT rowid AS rid FROM rag_chunks WHERE ownerId = ? AND chunk_id = ?")
+      .get(aliceId, concChunkId) as { rid: number } | undefined;
+    const concFts = db
+      .prepare("SELECT rowid AS rid FROM rag_chunks_fts WHERE chunk_id = ?")
+      .get(concChunkId) as { rid: number } | undefined;
+    expect(concRag?.rid).toBeGreaterThan(0);
+    expect(concFts?.rid).toBe(concRag?.rid);
+    deleteRagChunksBySource(db, aliceScope, aliceKit1Id, "guide", "conc-fts:slot:one");
+
+    // (b) Concurrent PUT /api/guide-content during slow syncDomainSourcesToRag never clobbers newer note + serialized pruneStale
+    const raceSkel = makeKitSkeleton((s) => {
+      s.identity.slug = "rag-toctou-race-kit";
+      s.identity.name = "RAG TOCTOU Race Kit";
+    });
+    const raceKitRes = await aliceAgent
+      .post("/api/kits/import-kit")
+      .send({ skeleton: raceSkel })
+      .expect(201);
+    const raceKitId = raceKitRes.body.kit.id as string;
+
+    await aliceAgent
+      .put("/api/guide-content/basics/borrowing/mechanics")
+      .set("X-Toolbox-Kit", raceKitId)
+      .send({ content: "CONCURRENT_V1_MARKER initial text" })
+      .expect(200);
+    // Clear the synchronous PUT chunk so syncDomainSourcesToRag must embed V1 via slow endpoint
+    deleteRagChunksBySource(db, aliceScope, raceKitId, "guide", "basics:borrowing:mechanics");
+
+    let releaseV1Embed!: () => void;
+    const v1EmbedGate = new Promise<void>((resolve) => {
+      releaseV1Embed = resolve;
+    });
+    let notifyV1Started!: () => void;
+    const v1Started = new Promise<void>((resolve) => {
+      notifyV1Started = resolve;
+    });
+    let v1Intercepted = false;
+
+    const embedServer = await listenLocal(async (req, res) => {
+      if (req.url === "/v1/models") {
+        sendJson(res, 200, { data: [{ id: "bob-byok-model", created: 1_760_000_000 }] });
+        return;
+      }
+      if (req.url === "/v1/embeddings" && req.method === "POST") {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        const body = JSON.parse(raw) as { input?: string | string[] };
+        const inputs = Array.isArray(body.input) ? body.input : [String(body.input ?? "")];
+        if (!v1Intercepted && inputs.some((t) => t.includes("CONCURRENT_V1_MARKER"))) {
+          v1Intercepted = true;
+          notifyV1Started();
+          await v1EmbedGate;
+        }
+        sendJson(res, 200, {
+          object: "list",
+          data: inputs.map((_, i) => ({
+            object: "embedding",
+            index: i,
+            embedding: Array.from({ length: 384 }, (__, k) => (k === 0 ? 0.5 : 0.01)),
+          })),
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const epEmbId = "ep-slow-rag-embed";
+    const prevAiView = getAdminAiSettingsView();
+    const prevEnvProviderKeys = new Map<string, string | undefined>();
+    const prevDbConfigRows = db
+      .prepare("SELECT key, value FROM config WHERE key LIKE '%_api_key'")
+      .all() as Array<{ key: string; value: string }>;
+    const prevCustomEndpoints = db
+      .prepare("SELECT id, name, base_url, api_key FROM custom_endpoints")
+      .all() as Array<{ id: string; name: string; base_url: string; api_key: string }>;
+    const prevUserAiRows = db
+      .prepare(
+        "SELECT ownerId, provider_keys_sealed, custom_endpoints_json, capabilities_json, web_search_engine FROM user_ai_settings",
+      )
+      .all() as Array<{
+      ownerId: string;
+      provider_keys_sealed: string;
+      custom_endpoints_json: string;
+      capabilities_json: string;
+      web_search_engine: string | null;
+    }>;
+
+    try {
+      db.prepare(
+        "INSERT OR REPLACE INTO custom_endpoints (id, name, base_url, api_key) VALUES (?, ?, ?, ?)",
+      ).run(epEmbId, "Slow Local Embedder", `${embedServer.baseUrl}/v1`, sealCredential("emb-key"));
+      updateAdminAiSettings({
+        embeddings: {
+          provider: "custom",
+          endpointId: epEmbId,
+          modelId: "mock-embed-384",
+          dimension: 384,
+        },
+      });
+
+      markRagDirty(aliceId, raceKitId);
+      const syncPromise = syncDomainSourcesToRag(db, aliceScope, raceKitId, { pruneStale: true });
+      await v1Started;
+
+      // Newer write lands while slow V1 embedding request is in flight
+      await aliceAgent
+        .put("/api/guide-content/basics/borrowing/mechanics")
+        .set("X-Toolbox-Kit", raceKitId)
+        .send({ content: "CONCURRENT_V2_NEWER_CONTENT must win" })
+        .expect(200);
+
+      releaseV1Embed();
+      await syncPromise;
+
+      const latestGuideChunk = db
+        .prepare(
+          `SELECT content FROM rag_chunks
+           WHERE ownerId = ? AND kit_id = ? AND kind = 'guide' AND source_ref_id = 'basics:borrowing:mechanics'`,
+        )
+        .get(aliceId, raceKitId) as { content: string } | undefined;
+      expect(latestGuideChunk?.content).toBe("CONCURRENT_V2_NEWER_CONTENT must win");
+
+      // Concurrent serialized pruneStale removes orphan rag_chunks cleanly
+      await upsertRagChunk(db, aliceScope, {
+        kitId: raceKitId,
+        kind: "guide",
+        sourceRefId: "basics:orphan:slot",
+        title: "Orphan Stale",
+        content: "STALE_ORPHAN_TO_PRUNE",
+      });
+      markRagDirty(aliceId, raceKitId);
+      await Promise.all([
+        syncDomainSourcesToRag(db, aliceScope, raceKitId, { pruneStale: true }),
+        (async () => {
+          markRagDirty(aliceId, raceKitId);
+          return syncDomainSourcesToRag(db, aliceScope, raceKitId, { pruneStale: true });
+        })(),
+      ]);
+      expect(
+        db
+          .prepare(
+            "SELECT chunk_id FROM rag_chunks WHERE ownerId = ? AND kit_id = ? AND source_ref_id = 'basics:orphan:slot'",
+          )
+          .get(aliceId, raceKitId),
+      ).toBeUndefined();
+
+      // Restore embeddings before testing config/models
+      updateAdminAiSettings({ embeddings: prevAiView.embeddings });
+      db.prepare("DELETE FROM custom_endpoints").run();
+      db.prepare("DELETE FROM config WHERE key LIKE '%_api_key'").run();
+      db.prepare("DELETE FROM user_ai_settings").run();
+
+      // (c) /api/config (2 keys for non-admin, custom + BYOK api_key_configured) & /api/config/available-models isolation
+      for (const k of ["GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) {
+        prevEnvProviderKeys.set(k, process.env[k]);
+        delete process.env[k];
+      }
+
+      const emptyBobCfg = await bobAgent.get("/api/config").expect(200);
+      expect(Object.keys(emptyBobCfg.body).sort()).toEqual([
+        "api_key_configured",
+        "api_keys_configured",
+      ]);
+      expect(emptyBobCfg.body.api_key_configured).toBe(false);
+
+      // Adding Bob BYOK endpoint flips Bob's api_key_configured to true while Alice stays false
+      const bobEpRes = await withEnv({ ALLOW_PRIVATE_BYOK_ENDPOINTS: "true" }, () =>
+        bobAgent
+          .post("/api/ai-settings/endpoints")
+          .send({
+            name: "Bob Private Endpoint",
+            baseUrl: `${embedServer.baseUrl}/v1`,
+            apiKey: "sk-bob-1",
+          })
+          .expect(201),
+      );
+      const bobEpId = bobEpRes.body.id as string;
+
+      const bobCfgAfterEp = await bobAgent.get("/api/config").expect(200);
+      expect(Object.keys(bobCfgAfterEp.body).sort()).toEqual([
+        "api_key_configured",
+        "api_keys_configured",
+      ]);
+      expect(bobCfgAfterEp.body.api_key_configured).toBe(true);
+      expect((await aliceAgent.get("/api/config").expect(200)).body.api_key_configured).toBe(false);
+
+      // Adding Bob personal provider key exposes BYOK group ONLY to Bob in /api/config/available-models
+      updateUserByokSettings(bobScope, { providerKeys: { openai: "sk-bob-openai-secret" } });
+      const bobModels = await bobAgent.get("/api/config/available-models").expect(200);
+      expect(
+        (bobModels.body.groups as Array<{ provider: { id: string; name: string } }>).some(
+          (g) => g.provider.id === `custom:${bobEpId}` || g.provider.name.includes("(Personal)"),
+        ),
+      ).toBe(true);
+      const aliceModels = await aliceAgent.get("/api/config/available-models").expect(200);
+      expect(
+        (aliceModels.body.groups as Array<{ provider: { id: string } }>).some(
+          (g) => g.provider.id === `custom:${bobEpId}` || g.provider.id === "openai",
+        ),
+      ).toBe(false);
+
+      // Clean Bob BYOK and check instance custom endpoint also marks api_key_configured: true
+      updateUserByokSettings(bobScope, { providerKeys: { openai: "" } });
+      await bobAgent.delete(`/api/ai-settings/endpoints/${bobEpId}`).expect(200);
+      expect((await bobAgent.get("/api/config").expect(200)).body.api_key_configured).toBe(false);
+
+      db.prepare(
+        "INSERT INTO custom_endpoints (id, name, base_url, api_key) VALUES ('inst-ep-1', 'Instance Ep', 'https://inst.example.com/v1', '')",
+      ).run();
+      expect((await bobAgent.get("/api/config").expect(200)).body.api_key_configured).toBe(true);
+
+      // (d) /api/ai-settings/endpoints/test uses canUsePrivateEndpoint(scope) & both AI test endpoints share aiCostLimiters
+      expect(canUsePrivateEndpoint({ isAdmin: false, scope: bobScope })).toBe(false);
+      expect(canUsePrivateEndpoint({ isAdmin: true, scope: aliceScope })).toBe(true);
+
+      const memberPrivateErr = await bobAgent
+        .post("/api/ai-settings/endpoints/test")
+        .send({ baseUrl: "http://127.0.0.1:9999/v1" })
+        .expect(400);
+      expect(String(memberPrivateErr.body.error?.message ?? memberPrivateErr.body.message ?? "")).toMatch(
+        /private address/i,
+      );
+
+      // Admin bypasses private-address block and attempts connection -> returns { ok: false } rather than private-address ValidationError
+      const adminPrivateAttempt = await aliceAgent
+        .post("/api/ai-settings/endpoints/test")
+        .send({ baseUrl: "http://127.0.0.1:1/v1" })
+        .expect(400);
+      expect(adminPrivateAttempt.body).toHaveProperty("ok", false);
+      expect(String(adminPrivateAttempt.body.message ?? "")).not.toMatch(/private address/i);
+
+      __resetAppRateLimits();
+      for (let i = 0; i < 30; i++) {
+        await bobAgent.post("/api/chat").send({}).expect(400);
+      }
+      for (const testRoute of ["/api/ai-settings/test-key", "/api/ai-settings/endpoints/test"]) {
+        const res = await bobAgent.post(testRoute).send({}).expect(429);
+        expect(res.body.error?.code).toBe("RATE_LIMITED");
+      }
+    } finally {
+      __resetAppRateLimits();
+      updateAdminAiSettings({ embeddings: prevAiView.embeddings });
+      db.prepare("DELETE FROM custom_endpoints").run();
+      for (const ep of prevCustomEndpoints) {
+        db.prepare(
+          "INSERT OR REPLACE INTO custom_endpoints (id, name, base_url, api_key) VALUES (?, ?, ?, ?)",
+        ).run(ep.id, ep.name, ep.base_url, ep.api_key);
+      }
+      db.prepare("DELETE FROM config WHERE key LIKE '%_api_key'").run();
+      for (const row of prevDbConfigRows) {
+        db.prepare("INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)").run(row.key, row.value);
+      }
+      db.prepare("DELETE FROM user_ai_settings").run();
+      for (const row of prevUserAiRows) {
+        db.prepare(
+          `INSERT OR REPLACE INTO user_ai_settings
+           (ownerId, provider_keys_sealed, custom_endpoints_json, capabilities_json, web_search_engine)
+           VALUES (?, ?, ?, ?, ?)`,
+        ).run(
+          row.ownerId,
+          row.provider_keys_sealed,
+          row.custom_endpoints_json,
+          row.capabilities_json,
+          row.web_search_engine,
+        );
+      }
+      for (const [k, v] of prevEnvProviderKeys.entries()) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      await embedServer.close();
+      expect(getCurrentRagDirtySeq(aliceId, raceKitId)).toBeGreaterThanOrEqual(0);
+    }
+  });
 });

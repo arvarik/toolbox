@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Router, type Request, type Response } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
 import { z } from "zod";
 import db from "../db.ts";
@@ -22,10 +22,15 @@ import {
 } from "../kits/kitExportImport.ts";
 import {
   deleteArchivedGuideNote,
+  deleteKitMemory,
+  deleteKitSource,
   deleteOwnedKit,
   getArchivedGuideNotes,
+  getKitSourceDetail,
   getKitSourceFile,
   getOwnedKit,
+  listKitMemories,
+  listKitSources,
   listOwnedKits,
   publishKitToSharedLibrary,
   refileArchivedGuideNote,
@@ -52,6 +57,29 @@ const uploadBackup = multer({
     fields: 8,
   },
 });
+
+function runBackupUpload(req: Request, res: Response, next: NextFunction): void {
+  uploadBackup.single("file")(req, res, (err: unknown) => {
+    if (!err) {
+      next();
+      return;
+    }
+    if (err instanceof AppError) {
+      next(err);
+      return;
+    }
+    if (err instanceof multer.MulterError) {
+      if (err.code.startsWith("LIMIT_") && err.code !== "LIMIT_UNEXPECTED_FILE") {
+        next(err);
+        return;
+      }
+      next(new ValidationError(`Upload error: ${err.message}`));
+      return;
+    }
+    const msg = err instanceof Error ? err.message : "Invalid multipart upload";
+    next(new ValidationError(`Invalid backup upload: ${msg}`));
+  });
+}
 
 const CollisionSchema = z
   .enum(["error", "copy", "replace", "update"])
@@ -179,7 +207,7 @@ router.post(
 
 router.post(
   "/import-backup",
-  uploadBackup.single("file"),
+  runBackupUpload,
   asyncHandler(handleBackupUpload),
 );
 
@@ -187,7 +215,7 @@ router.post(
   "/import",
   (req, res, next) => {
     if ((req.headers["content-type"] ?? "").includes("multipart/form-data")) {
-      return uploadBackup.single("file")(req, res, next);
+      return runBackupUpload(req, res, next);
     }
     next();
   },
@@ -353,6 +381,12 @@ router.get(
 router.get("/:id/export-kit", sendMode1Export);
 router.get("/:id/export-backup", asyncHandler(sendBackupExport));
 
+router.get("/:id/sources", (req, res) => {
+  res.json({
+    sources: listKitSources(db, scopeOf(req), String(req.params.id)),
+  });
+});
+
 router.get(
   "/:id/sources/:sourceId/file",
   asyncHandler(async (req, res) => {
@@ -380,5 +414,42 @@ router.get(
     res.send(buf);
   }),
 );
+
+router.get("/:id/sources/:sourceId", (req, res) => {
+  res.json(
+    getKitSourceDetail(
+      db,
+      scopeOf(req),
+      String(req.params.id),
+      String(req.params.sourceId),
+    ),
+  );
+});
+
+router.delete("/:id/sources/:sourceId", (req, res) => {
+  deleteKitSource(
+    db,
+    scopeOf(req),
+    String(req.params.id),
+    String(req.params.sourceId),
+  );
+  res.json({ ok: true });
+});
+
+router.get("/:id/memories", (req, res) => {
+  res.json({
+    memories: listKitMemories(db, scopeOf(req), String(req.params.id)),
+  });
+});
+
+router.delete("/:id/memories/:memoryId", (req, res) => {
+  deleteKitMemory(
+    db,
+    scopeOf(req),
+    String(req.params.id),
+    String(req.params.memoryId),
+  );
+  res.json({ ok: true });
+});
 
 export default router;

@@ -6,6 +6,8 @@ export interface TenantLintViolation {
   message: string;
 }
 
+export const VIRTUAL_TABLES: readonly string[];
+
 export function scanSource(
   source: string,
   filePath: string,

@@ -6,7 +6,7 @@ import path from "node:path";
 import type { Express } from "express";
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
-import { scanProject, scanSource } from "../../scripts/tenant-lint.mjs";
+import { scanProject, scanSource, VIRTUAL_TABLES } from "../../scripts/tenant-lint.mjs";
 import { createApp } from "../app.ts";
 import {
   getOrInitSecretKey,
@@ -141,6 +141,7 @@ describe("secretBox AES-256-GCM Sealing & tenant-lint Static Gate", () => {
     ).toEqual([]);
 
     expect(scanProject(["server", "shared"])).toEqual([]);
+    expect(VIRTUAL_TABLES).toEqual(["rag_chunks_fts", "rag_chunks_vec"]);
   });
 });
 
