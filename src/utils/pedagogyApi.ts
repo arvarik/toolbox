@@ -82,11 +82,15 @@ export interface ChallengeSubmitResult extends EvaluationFeedback {
   implicit_credit_count: number;
 }
 
-interface FeynmanEvaluateResult extends EvaluationFeedback {
+export interface FeynmanEvaluateResult extends EvaluationFeedback {
+  attemptId?: string;
   conceptName: string;
   nodeId: string | null;
   pillarId: string | null;
   topicId: string | null;
+  implicitCredit?: ImplicitCreditSummary;
+  implicit_credit_count?: number;
+  remediation?: RemediationItem[];
 }
 
 export interface CanvasCritiqueResult extends EvaluationFeedback {

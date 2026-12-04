@@ -23,9 +23,10 @@ import {
 import { Link, useNavigate } from 'react-router'
 import { flashcardsApi, chatApi } from '../../utils/api'
 import { SYSTEM_DESIGN_KIT_SKELETON } from '../../../shared/kits/systemDesignKit'
+import { computeFsrsRetrievabilityPct } from '../../../shared/srs/fsrsCore.ts'
 import StudySessionSummary, { type StudySessionStats } from './StudySessionSummary'
 import MarkdownRenderer from '../shared/MarkdownRenderer'
-import { AnkiGradeBar, Kbd, KitAvatar, type AnkiGrade } from '../ui'
+import { AnkiCardStack, Kbd, KitAvatar, type AnkiGrade } from '../ui'
 import useAppStore from '../../stores/appStore'
 import { useActiveKit, useKitRoutePrefix } from '../../stores/useKitStore'
 
@@ -40,6 +41,7 @@ export interface FlashcardItem {
   id: string
   deck_id?: string
   deckName?: string
+  node_id?: string | null
   front: string
   back: string
   state?: number
@@ -47,6 +49,10 @@ export interface FlashcardItem {
   ease_factor?: number
   interval?: number
   repetitions?: number
+  stability?: number | null
+  difficulty?: number | null
+  lapses?: number
+  last_reviewed?: string | null
   next_review?: string | null
   position?: number
   prerequisite_id?: string | null
@@ -63,6 +69,7 @@ export interface FlashcardItem {
 
 interface ReviewCardResponse extends Partial<FlashcardItem> {
   remediation?: Array<{ nodeName?: string }>
+  implicit_credit_count?: number
 }
 
 interface GuideLinkInfo {
@@ -83,6 +90,52 @@ export interface FlashcardViewProps {
   deckName?: string
   deckId?: string
   reviewMode?: boolean
+  initialCardId?: string
+}
+
+function resolveWhyInterceptorRate(): number {
+  if (typeof window === 'undefined') return 0.1
+  const override = (window as unknown as { __toolboxWhyInterceptorRate?: unknown })
+    .__toolboxWhyInterceptorRate
+  if (typeof override === 'number' && Number.isFinite(override)) {
+    return Math.min(1, Math.max(0, override))
+  }
+  return 0.1
+}
+
+function renderCardTelemetry(card: FlashcardItem | undefined) {
+  if (!card) return null
+  if (typeof card.stability === 'number' && card.stability > 0) {
+    const rPct = computeFsrsRetrievabilityPct(card)
+    return (
+      <span
+        data-testid="flashcard-fsrs-telemetry"
+        className="text-xs font-mono tabular-nums text-on-surface-variant inline-flex items-center gap-2"
+      >
+        <span>S={card.stability.toFixed(1)}d</span>
+        {typeof card.difficulty === 'number' && card.difficulty > 0 && (
+          <span>D={card.difficulty.toFixed(1)}</span>
+        )}
+        {rPct !== null && (
+          <span className={rPct < 70 ? 'text-error font-semibold' : 'text-on-surface font-semibold'}>
+            R={rPct}%
+          </span>
+        )}
+      </span>
+    )
+  }
+  if ((card.interval ?? 0) > 0) {
+    return (
+      <span className="text-xs font-mono tabular-nums text-on-surface-variant">
+        Interval: {card.interval}d
+      </span>
+    )
+  }
+  return (
+    <span className="text-xs font-mono tabular-nums text-on-surface-variant">
+      New Card (FSRS-6)
+    </span>
+  )
 }
 
 export default function FlashcardView({
@@ -91,6 +144,7 @@ export default function FlashcardView({
   deckName,
   deckId,
   reviewMode = false,
+  initialCardId,
 }: FlashcardViewProps) {
   const navigate = useNavigate()
   const { skeleton, capabilities, sectionsByPillar } = useActiveKit()
@@ -100,7 +154,6 @@ export default function FlashcardView({
   const [currentIndex, setCurrentIndex] = useState(0)
   const [flipped, setFlipped] = useState(false)
   const [typeAnswerOpen, setTypeAnswerOpen] = useState(false)
-  const [typedAnswer, setTypedAnswer] = useState('')
   const [isReviewing, setIsReviewing] = useState(false)
   const [reviewedCount, setReviewedCount] = useState(0)
   const [sessionStats, setSessionStats] = useState<StudySessionStats | null>(null)
@@ -115,7 +168,6 @@ export default function FlashcardView({
   const startTimeRef = useRef<number>(0)
   const ratingsRef = useRef<Record<number, number>>({})
   const correctCountRef = useRef<number>(0)
-  const typeInputRef = useRef<HTMLTextAreaElement>(null)
   const guideLinkTimerRef = useRef<number | null>(null)
   const nextCardTimerRef = useRef<number | null>(null)
 
@@ -130,13 +182,16 @@ export default function FlashcardView({
     }
   }, [])
 
-  // Load cards into the dynamic session queue
+  // Load cards into the dynamic session queue and honor optional deep-link cardId
   useEffect(() => {
     if (cards.length > 0) {
-      setSessionQueue([...cards])
-      setCurrentIndex(0)
+      const nextQueue = [...cards]
+      const targetIdx = initialCardId
+        ? Math.max(0, nextQueue.findIndex((c) => c.id === initialCardId))
+        : 0
+      setSessionQueue(nextQueue)
+      setCurrentIndex(targetIdx)
       setFlipped(false)
-      setTypedAnswer('')
       setIsReviewing(false)
       setReviewedCount(0)
       setSessionStats(null)
@@ -150,18 +205,11 @@ export default function FlashcardView({
     } else {
       setSessionQueue([])
     }
-  }, [cards])
-
-  useEffect(() => {
-    if (reviewMode && typeAnswerOpen && !flipped) {
-      typeInputRef.current?.focus()
-    }
-  }, [reviewMode, typeAnswerOpen, flipped, currentIndex])
+  }, [cards, initialCardId])
 
   const currentCard = sessionQueue[currentIndex]
   const isDone = reviewMode && sessionStats !== null
 
-  // Compute dynamic counters for remaining cards in queue (New, Learn, Due)
   const remainingCards = sessionQueue.slice(currentIndex)
   const newCount = remainingCards.filter((c) => (c.state || 0) === 0).length
   const learnCount = remainingCards.filter((c) => c.state === 1 || c.state === 3).length
@@ -182,6 +230,23 @@ export default function FlashcardView({
     if (touch) touchEndX.current = touch.clientX
   }
 
+  const handleFlip = () => {
+    if (!isReviewing && !reviewMode) {
+      setFlipped(!flipped)
+    }
+  }
+
+  const handlePrev = useCallback(() => {
+    if (reviewMode) return
+    setFlipped(false)
+    setCurrentIndex((i) => Math.max(0, i - 1))
+  }, [reviewMode])
+
+  const handleNext = useCallback(() => {
+    setFlipped(false)
+    setCurrentIndex((i) => Math.min(Math.max(0, sessionQueue.length - 1), i + 1))
+  }, [sessionQueue.length])
+
   const handleTouchEnd = () => {
     if (reviewMode || touchStartX.current === null || touchEndX.current === null) return
     const diff = touchStartX.current - touchEndX.current
@@ -196,34 +261,21 @@ export default function FlashcardView({
     touchEndX.current = null
   }
 
-  const handleFlip = () => {
-    if (!isReviewing) {
-      setFlipped(!flipped)
-    }
-  }
-
-  const handlePrev = () => {
-    if (reviewMode) return
-    setFlipped(false)
-    setTypedAnswer('')
-    setCurrentIndex((i) => Math.max(0, i - 1))
-  }
-
-  const handleNext = () => {
-    setFlipped(false)
-    setTypedAnswer('')
-    setCurrentIndex((i) => Math.min(sessionQueue.length - 1, i + 1))
-  }
-
   const handleShuffle = () => {
     setFlipped(false)
-    setTypedAnswer('')
-    setCurrentIndex(Math.floor(Math.random() * sessionQueue.length))
+    setCurrentIndex(0)
+    setSessionQueue((prev) => {
+      const next = [...prev]
+      for (let i = next.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1))
+        ;[next[i], next[j]] = [next[j], next[i]]
+      }
+      return next
+    })
   }
 
   const handleReset = () => {
     setFlipped(false)
-    setTypedAnswer('')
     setCurrentIndex(0)
     setReviewedCount(0)
   }
@@ -231,7 +283,12 @@ export default function FlashcardView({
   const handleRate = useCallback(
     async (quality: number, skipInterceptor = false) => {
       // The "Why?" Interceptor
-      if (!skipInterceptor && reviewMode && (quality === 4 || quality === 5) && Math.random() < 0.1) {
+      if (
+        !skipInterceptor &&
+        reviewMode &&
+        (quality === 4 || quality === 5) &&
+        Math.random() < resolveWhyInterceptorRate()
+      ) {
         setInterceptorActive(true)
         setInterceptorQuality(quality)
         setInterceptorInput('')
@@ -250,22 +307,29 @@ export default function FlashcardView({
           'medium',
         )) as ReviewCardResponse
 
-        // Let live views (Knowledge Graph heatmap) refresh without a reload
-        useAppStore.getState().bumpSrsVersion()
+        const store = useAppStore.getState()
+        store.bumpSrsVersion()
 
-        // The adaptive engine queued prerequisite cards after this lapse
+        const fireCount = updatedCardData?.implicit_credit_count ?? 0
+        if (fireCount > 0) {
+          store.addToast({
+            type: 'success',
+            message: `FIRe Credit: +${fireCount} prerequisite ${fireCount === 1 ? 'card' : 'cards'} gained FSRS-6 stability.`,
+          })
+        }
+
         if (updatedCardData?.remediation && updatedCardData.remediation.length > 0) {
           const names = updatedCardData.remediation
             .map((r) => r.nodeName)
             .filter((name): name is string => Boolean(name))
-          useAppStore.getState().addToast({
+          store.addToast({
             type: 'info',
             message: `Foundation checkup queued: ${updatedCardData.remediation.length} prerequisite card${updatedCardData.remediation.length === 1 ? '' : 's'}${names.length > 0 ? ` (${[...new Set(names)].join(', ')})` : ''} added to your next session`,
           })
         }
 
         if (quality === 5 && !skipInterceptor) {
-          useAppStore.getState().triggerAhaMoment()
+          store.triggerAhaMoment()
         }
 
         const newReviewedCount = reviewedCount + 1
@@ -274,7 +338,6 @@ export default function FlashcardView({
         ratingsRef.current[quality] = (ratingsRef.current[quality] || 0) + 1
         if (quality >= 3) correctCountRef.current += 1
 
-        // Show "Review in Guide" link when rated Again and card has source metadata
         if (quality === 1 && currentCard.source_pillar_id && currentCard.source_topic_id) {
           const sectionId = currentCard.source_section_id
           const pillarId = currentCard.source_pillar_id
@@ -297,11 +360,7 @@ export default function FlashcardView({
           setGuideLink(null)
         }
 
-        // Anki dynamic queue re-insertion logic
-        const isStillLearning = updatedCardData.state === 1 || updatedCardData.state === 3
-
-        setFlipped(false)
-        setTypedAnswer('')
+        const isStillLearning = updatedCardData?.state === 1 || updatedCardData?.state === 3
         const nextIdx = currentIndex + 1
 
         if (isStillLearning) {
@@ -313,15 +372,13 @@ export default function FlashcardView({
           })
         }
 
-        // Check if session is finished
         if (nextIdx >= sessionQueue.length + (isStillLearning ? 1 : 0)) {
-          const finalStats: StudySessionStats = {
+          setSessionStats({
             totalCards: newReviewedCount,
             correctCards: correctCountRef.current,
             totalTimeMs: Date.now() - (startTimeRef.current || Date.now()),
             ratings: { ...ratingsRef.current },
-          }
-          setSessionStats(finalStats)
+          })
           setIsReviewing(false)
         } else {
           if (nextCardTimerRef.current !== null) {
@@ -334,7 +391,11 @@ export default function FlashcardView({
           }, 150)
         }
       } catch (err) {
-        console.error('Review failed:', err)
+        useAppStore.getState().addToast({
+          type: 'error',
+          message:
+            err instanceof Error && err.message ? err.message : 'Failed to save review',
+        })
         setIsReviewing(false)
       }
     },
@@ -351,7 +412,7 @@ export default function FlashcardView({
     ],
   )
 
-  // Keyboard Shortcuts listener — Space/Enter ONLY reveals in reviewMode (never auto-grades Good)
+  // Keyboard shortcuts (`?` toggle in reviewMode; Space/Arrow navigation in study mode)
   useEffect(() => {
     if (isDone || !currentCard || isReviewing || interceptorActive) return
 
@@ -376,37 +437,35 @@ export default function FlashcardView({
         return
       }
 
-      if (e.key === ' ' || e.code === 'Space' || (reviewMode && e.key === 'Enter')) {
-        if (target instanceof Element && target.closest('a, button, [role="button"], summary')) {
-          return
-        }
-        if (!flipped) {
+      if (!reviewMode) {
+        if (e.key === ' ' || e.code === 'Space') {
+          if (target instanceof Element && target.closest('a, button, [role="button"], summary')) {
+            return
+          }
           e.preventDefault()
-          setFlipped(true)
-        } else if (!reviewMode) {
+          setFlipped((prev) => !prev)
+        } else if (e.key === 'ArrowLeft') {
           e.preventDefault()
-          setFlipped(false)
-        }
-      } else if (reviewMode && flipped) {
-        if (e.key === '1') {
+          handlePrev()
+        } else if (e.key === 'ArrowRight') {
           e.preventDefault()
-          void handleRate(1)
-        } else if (e.key === '2') {
-          e.preventDefault()
-          void handleRate(3)
-        } else if (e.key === '3') {
-          e.preventDefault()
-          void handleRate(4)
-        } else if (e.key === '4') {
-          e.preventDefault()
-          void handleRate(5)
+          handleNext()
         }
       }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [flipped, currentCard, reviewMode, isDone, isReviewing, interceptorActive, handleRate])
+  }, [
+    flipped,
+    currentCard,
+    reviewMode,
+    isDone,
+    isReviewing,
+    interceptorActive,
+    handlePrev,
+    handleNext,
+  ])
 
   const submitInterceptor = async () => {
     if (!interceptorInput.trim() || interceptorLoading || interceptorQuality === null) return
@@ -431,7 +490,13 @@ export default function FlashcardView({
         )
       }
     } catch (err) {
-      console.error('Interceptor failed:', err)
+      useAppStore.getState().addToast({
+        type: 'info',
+        message:
+          err instanceof Error && err.message
+            ? `Check skipped: ${err.message}`
+            : 'Explanation check unavailable — saving review.',
+      })
       setInterceptorActive(false)
       useAppStore.getState().triggerAhaMoment()
       void handleRate(interceptorQuality, true)
@@ -457,7 +522,7 @@ export default function FlashcardView({
           <p className="text-sm text-on-surface-variant">
             {reviewMode ? 'No cards due for review.' : 'No cards in this deck yet.'}
           </p>
-          <button className="btn btn-secondary min-h-[44px]" onClick={onBack}>
+          <button type="button" className="btn btn-secondary min-h-[44px]" onClick={onBack}>
             <ArrowLeft size={14} />
             Back to Decks
           </button>
@@ -481,14 +546,18 @@ export default function FlashcardView({
             correctCountRef.current = 0
             setSessionStats(null)
             setFlipped(false)
-            setTypedAnswer('')
           }}
         />
       </div>
     )
   }
 
-  const previews = currentCard?.srs_previews || { again: '1m', hard: '5m', good: '10m', easy: '4d' }
+  const previews = currentCard?.srs_previews || {
+    again: '1m',
+    hard: '5m',
+    good: '10m',
+    easy: '4d',
+  }
 
   const canvasCapability = capabilities?.canvas ?? 'architecture'
   const canvasRoute = `${prefix}/${canvasCapability === 'concept' ? 'canvas' : 'builder'}`
@@ -498,11 +567,54 @@ export default function FlashcardView({
       ? 'system design'
       : skeleton.identity.name
 
+  const crossToolBar = (
+    <div className="flashcard-cross-tool-bar flex items-center justify-center gap-2 mt-4 flex-wrap">
+      {currentCard?.source_pillar_id && currentCard?.source_topic_id ? (
+        <Link
+          to={`${prefix}/guide/${currentCard.source_pillar_id}/${currentCard.source_topic_id}`}
+          className="btn btn-ghost btn-sm min-h-[44px]"
+          title="Open related guide topic blueprint and deep dive"
+        >
+          <BookOpen size={12} /> Guide Note
+        </Link>
+      ) : null}
+      {canvasCapability !== 'none' && (
+        <Link
+          to={canvasRoute}
+          className="btn btn-ghost btn-sm min-h-[44px]"
+          title={`Open ${canvasLabel}`}
+        >
+          <Layers size={12} /> {canvasLabel}
+        </Link>
+      )}
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm min-h-[44px]"
+        title="Ask Kit for deep explanation & tradeoffs"
+        onClick={() => {
+          const chatRoute = `${prefix}/chat`
+          try {
+            sessionStorage.setItem(
+              'toolbox_chat_draft',
+              `Explain this ${domainLabel} concept and its key tradeoffs:\n\n**${currentCard?.front || ''}**\n\n${currentCard?.back || ''}`,
+            )
+            window.dispatchEvent(new CustomEvent('toolbox-chat-draft'))
+            navigate(chatRoute)
+          } catch {
+            navigate(chatRoute)
+          }
+        }}
+      >
+        <MessageSquare size={12} /> Ask Kit
+      </button>
+    </div>
+  )
+
   return (
     <div className="flashcard-viewer" id="flashcard-viewer">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 w-full max-w-xl mb-6">
-        <button className="btn btn-ghost btn-sm max-sm:min-h-[44px]" onClick={onBack}>
+      <div className="flex flex-wrap items-center justify-between gap-2 w-full max-w-2xl mb-6">
+        <button type="button" className="btn btn-ghost btn-sm min-h-[44px]" onClick={onBack}>
           <ArrowLeft size={14} />
           {deckName}
         </button>
@@ -512,13 +624,8 @@ export default function FlashcardView({
               <button
                 type="button"
                 aria-pressed={typeAnswerOpen}
-                onClick={() => {
-                  setTypeAnswerOpen((v) => {
-                    if (v) setTypedAnswer('')
-                    return !v
-                  })
-                }}
-                className={`btn btn-sm max-sm:min-h-[44px] ${
+                onClick={() => setTypeAnswerOpen((v) => !v)}
+                className={`btn btn-sm min-h-[44px] ${
                   typeAnswerOpen
                     ? 'bg-primary/15 text-on-primary-wash border-primary/35'
                     : 'btn-ghost'
@@ -532,11 +639,11 @@ export default function FlashcardView({
                 SRS Review
               </span>
               <button
-                className={`btn btn-icon btn-sm ${showHotkeysGuide ? 'btn-primary' : 'btn-ghost'}`}
+                type="button"
+                className={`btn btn-icon btn-sm min-w-[44px] min-h-[44px] ${showHotkeysGuide ? 'btn-primary' : 'btn-ghost'}`}
                 onClick={() => setShowHotkeysGuide(!showHotkeysGuide)}
                 title="Keyboard Shortcuts"
                 aria-label="Keyboard Shortcuts"
-                style={{ minWidth: 44, minHeight: 44 }}
               >
                 <Keyboard size={15} />
               </button>
@@ -544,8 +651,8 @@ export default function FlashcardView({
           ) : (
             <>
               <button
-                className="btn btn-ghost btn-icon"
-                style={{ minWidth: 44, minHeight: 44 }}
+                type="button"
+                className="btn btn-ghost btn-icon min-w-[44px] min-h-[44px]"
                 onClick={handleShuffle}
                 title="Shuffle"
                 aria-label="Shuffle"
@@ -553,8 +660,8 @@ export default function FlashcardView({
                 <Shuffle size={16} />
               </button>
               <button
-                className="btn btn-ghost btn-icon"
-                style={{ minWidth: 44, minHeight: 44 }}
+                type="button"
+                className="btn btn-ghost btn-icon min-w-[44px] min-h-[44px]"
                 onClick={handleReset}
                 title="Reset"
                 aria-label="Reset"
@@ -569,7 +676,7 @@ export default function FlashcardView({
       {/* Foundational checkup banner */}
       {reviewMode && currentCard?.is_remediation === 1 && (
         <div
-          className="w-full max-w-xl mb-4 rounded-xl border border-warning/35 bg-warning/10 p-3 text-xs text-on-surface flex items-center gap-2"
+          className="w-full max-w-2xl mb-4 rounded-xl border border-warning/35 bg-warning/10 p-3 text-xs text-on-surface flex items-center gap-2"
           id="remediation-banner"
         >
           <Wrench size={13} className="text-warning shrink-0" />
@@ -582,250 +689,215 @@ export default function FlashcardView({
         </div>
       )}
 
-      {/* Card */}
-      <div
-        className={`flashcard${flipped ? ' flipped' : ''}`}
-        onClick={handleFlip}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-      >
-        <div className="flashcard-inner">
-          <div className="flashcard-face flashcard-front notebook-sheet">
-            <div className="flex justify-between items-center w-full">
-              <span className="flashcard-label">Prompt</span>
-              {currentCard?.deckName && (
-                <span className="text-xs px-2 py-0.5 rounded-full bg-surface-container-high border border-outline-variant text-on-surface-variant font-medium">
-                  {currentCard.deckName}
-                </span>
-              )}
-            </div>
-            <MarkdownRenderer
-              content={currentCard?.front}
-              className="flashcard-markdown"
-              paragraphClassName="flashcard-text"
-            />
-            <span className="text-xs text-on-surface-variant mt-6">
-              Click or press Space to reveal
+      {/* Review mode unified onto Pure AnkiCardStack */}
+      {reviewMode && currentCard ? (
+        <>
+          <div className="flex justify-center gap-2.5 mb-4 w-full max-w-2xl font-mono text-xs tabular-nums">
+            <span
+              className="px-2.5 py-0.5 rounded-md border border-outline-variant bg-surface-container-low text-on-surface-variant"
+              title="New cards left"
+            >
+              {newCount} New
+            </span>
+            <span
+              className="px-2.5 py-0.5 rounded-md border border-outline-variant bg-surface-container-low text-warning"
+              title="Learning/relearning cards left"
+            >
+              {learnCount} Learn
+            </span>
+            <span
+              className="px-2.5 py-0.5 rounded-md border border-outline-variant bg-surface-container-low text-success"
+              title="Due review cards left"
+            >
+              {dueCount} Due
             </span>
           </div>
-          <div className="flashcard-face flashcard-back notebook-sheet">
-            <div className="flex justify-between items-center w-full">
-              <span className="flashcard-label">Answer</span>
-              {currentCard?.deckName && (
-                <span className="text-xs px-2 py-0.5 rounded-full bg-surface-container-high border border-outline-variant text-on-surface-variant font-medium">
-                  {currentCard.deckName}
+
+          <AnkiCardStack
+            key={`${currentCard.id}-${currentIndex}`}
+            cardKey={`${currentCard.id}-${currentIndex}`}
+            front={currentCard.front}
+            back={currentCard.back}
+            topicLabel={currentCard.deckName || deckName || 'SRS Review'}
+            intervals={previews}
+            remainingCount={sessionQueue.length - currentIndex}
+            submitting={isReviewing}
+            hotkeysDisabled={interceptorActive}
+            typeMode={typeAnswerOpen}
+            onTypeModeChange={setTypeAnswerOpen}
+            onRate={(grade) => void handleRate(GRADE_TO_QUALITY[grade])}
+            headerSlot={
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-outline-variant">
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-surface-container-high border border-outline-variant text-on-surface font-medium">
+                  {currentCard.deckName || deckName || 'SRS Review'}
                 </span>
-              )}
+                {renderCardTelemetry(currentCard)}
+              </div>
+            }
+            frontSlot={
+              <div className="space-y-2 py-1">
+                <div className="flashcard-label">Prompt</div>
+                <MarkdownRenderer
+                  content={currentCard.front}
+                  className="flashcard-markdown"
+                  paragraphClassName="flashcard-text"
+                />
+              </div>
+            }
+            backSlot={
+              <div className="space-y-2">
+                <div className="flashcard-label">Answer</div>
+                <MarkdownRenderer
+                  content={currentCard.back}
+                  className="flashcard-markdown"
+                  paragraphClassName="flashcard-text"
+                />
+              </div>
+            }
+            footerSlot={
+              guideLink ? (
+                <div className="mt-4">
+                  <Link
+                    to={guideLink.url}
+                    className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-outline-variant bg-surface-container-low hover:bg-surface-container text-xs font-semibold text-on-surface transition"
+                  >
+                    <BookOpen size={13} />
+                    Review: {guideLink.sectionName}
+                  </Link>
+                </div>
+              ) : undefined
+            }
+          />
+
+          {guideLink && (
+            <div className="w-full max-w-2xl mt-2 sm:hidden">
+              <Link
+                to={guideLink.url}
+                className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-outline-variant bg-surface-container-low text-xs font-semibold text-on-surface"
+              >
+                <BookOpen size={13} />
+                Review: {guideLink.sectionName}
+              </Link>
             </div>
-            {reviewMode && typedAnswer.trim() && (
-              <div className="w-full rounded-xl border border-outline-variant bg-surface-container-low px-3 py-2 text-xs text-on-surface-variant text-left mb-3 whitespace-pre-wrap break-words">
-                <span className="font-semibold text-on-surface">Your recall:</span>{' '}
-                {typedAnswer.trim()}
+          )}
+
+          {showHotkeysGuide && !interceptorActive && (
+            <div className="w-full max-w-2xl mt-3 rounded-xl border border-outline-variant bg-surface-container-low p-3 text-xs text-on-surface-variant flex flex-wrap gap-x-4 gap-y-1.5 items-center">
+              <span className="inline-flex items-center gap-1.5">
+                <Kbd>Space</Kbd> Reveal answer
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Kbd>1</Kbd> Again
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Kbd>2</Kbd> Hard
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Kbd>3</Kbd> Good
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Kbd>4</Kbd> Easy
+              </span>
+            </div>
+          )}
+
+          {crossToolBar}
+        </>
+      ) : (
+        <>
+          {/* Browse / Study 3D Flip Card */}
+          <div
+            className={`flashcard${flipped ? ' flipped' : ''}`}
+            onClick={handleFlip}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+          >
+            <div className="flashcard-inner">
+              <div className="flashcard-face flashcard-front notebook-sheet">
+                <div className="flex justify-between items-center w-full">
+                  <span className="flashcard-label">Prompt</span>
+                  {currentCard?.deckName && (
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-surface-container-high border border-outline-variant text-on-surface-variant font-medium">
+                      {currentCard.deckName}
+                    </span>
+                  )}
+                </div>
+                <MarkdownRenderer
+                  content={currentCard?.front}
+                  className="flashcard-markdown"
+                  paragraphClassName="flashcard-text"
+                />
+                <span className="text-xs text-on-surface-variant mt-6">
+                  Click or press Space to reveal
+                </span>
+              </div>
+              <div className="flashcard-face flashcard-back notebook-sheet">
+                <div className="flex justify-between items-center w-full">
+                  <span className="flashcard-label">Answer</span>
+                  {currentCard?.deckName && (
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-surface-container-high border border-outline-variant text-on-surface-variant font-medium">
+                      {currentCard.deckName}
+                    </span>
+                  )}
+                </div>
+                <MarkdownRenderer
+                  content={currentCard?.back}
+                  className="flashcard-markdown"
+                  paragraphClassName="flashcard-text"
+                />
+                <div className="mt-3">{renderCardTelemetry(currentCard)}</div>
+              </div>
+            </div>
+
+            {!flipped && (
+              <div className="mt-4 flex justify-center w-full">
+                <button
+                  type="button"
+                  className="btn btn-outline min-h-[44px] px-6 py-2.5"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setFlipped(true)
+                  }}
+                >
+                  <span>Show Answer</span>
+                  <Kbd className="hidden sm:inline-flex">Space</Kbd>
+                </button>
               </div>
             )}
-            <MarkdownRenderer
-              content={currentCard?.back}
-              className="flashcard-markdown"
-              paragraphClassName="flashcard-text"
-            />
-            {(currentCard?.interval ?? 0) > 0 && (
-              <span className="text-xs font-mono tabular-nums text-on-surface-variant mt-3">
-                Interval: {currentCard?.interval}d · Ease{' '}
-                {Math.round((currentCard?.ease_factor || 2.5) * 100)}%
-              </span>
-            )}
           </div>
-        </div>
 
-        {reviewMode && typeAnswerOpen && !flipped && (
-          <div className="mt-3 w-full" onClick={(e) => e.stopPropagation()}>
-            <textarea
-              ref={typeInputRef}
-              aria-label="Jot your recall before flipping"
-              rows={2}
-              value={typedAnswer}
-              onChange={(e) => setTypedAnswer(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
-                  e.preventDefault()
-                  setFlipped(true)
-                }
-              }}
-              placeholder="Jot your recall before flipping (Enter to reveal)..."
-              className="input w-full text-[16px] sm:text-sm resize-y"
-            />
-          </div>
-        )}
-
-        {!flipped && (
-          <div className="mt-4 flex justify-center w-full">
+          <div className="flashcard-controls">
             <button
               type="button"
-              className={reviewMode ? 'btn btn-primary min-h-[44px] px-6 py-2.5' : 'btn btn-outline min-h-[44px] px-6 py-2.5'}
-              onClick={(e) => {
-                e.stopPropagation()
-                setFlipped(true)
-              }}
+              className="btn btn-secondary btn-icon min-w-[44px] min-h-[44px]"
+              onClick={handlePrev}
+              disabled={currentIndex === 0}
+              aria-label="Previous card"
             >
-              <span>{reviewMode ? 'Reveal Answer' : 'Show Answer'}</span>
-              <Kbd className="hidden sm:inline-flex">Space</Kbd>
+              <ChevronLeft size={18} />
+            </button>
+            <span className="flashcard-counter font-mono tabular-nums">
+              {currentIndex + 1} / {sessionQueue.length}
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-icon min-w-[44px] min-h-[44px]"
+              onClick={handleNext}
+              disabled={currentIndex === sessionQueue.length - 1}
+              aria-label="Next card"
+            >
+              <ChevronRight size={18} />
             </button>
           </div>
-        )}
-      </div>
 
-      {/* Anki-style Counts Badge Panel */}
-      {reviewMode && (
-        <div className="flex justify-center gap-2.5 my-4 w-full max-w-xl font-mono text-xs tabular-nums">
-          <span
-            className="px-2.5 py-0.5 rounded-md border border-outline-variant bg-surface-container-low text-on-surface-variant"
-            title="New cards left"
-          >
-            {newCount} New
-          </span>
-          <span
-            className="px-2.5 py-0.5 rounded-md border border-outline-variant bg-surface-container-low text-warning"
-            title="Learning/relearning cards left"
-          >
-            {learnCount} Learn
-          </span>
-          <span
-            className="px-2.5 py-0.5 rounded-md border border-outline-variant bg-surface-container-low text-success"
-            title="Due review cards left"
-          >
-            {dueCount} Due
-          </span>
-        </div>
+          {crossToolBar}
+        </>
       )}
-
-      {/* Keyboard Shortcuts Guide Overlay */}
-      {reviewMode && showHotkeysGuide && !interceptorActive && (
-        <div className="w-full max-w-xl mt-3 rounded-xl border border-outline-variant bg-surface-container-low p-3 text-xs text-on-surface-variant flex flex-wrap gap-x-4 gap-y-1.5 items-center">
-          <span className="inline-flex items-center gap-1.5">
-            <Kbd>Space</Kbd> Reveal answer
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <Kbd>1</Kbd> Again
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <Kbd>2</Kbd> Hard
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <Kbd>3</Kbd> Good
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <Kbd>4</Kbd> Easy
-          </span>
-        </div>
-      )}
-
-      {/* Shared Pure Anki Grade Bar */}
-      {!interceptorActive && reviewMode && flipped && (
-        <div className="w-full max-w-xl mt-4 max-sm:sticky max-sm:bottom-0 max-sm:z-20 max-sm:border-t max-sm:border-outline-variant max-sm:bg-surface-container-low/95 max-sm:pt-2.5 max-sm:pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] max-sm:pl-[max(0.75rem,env(safe-area-inset-left,0px))] max-sm:pr-[max(0.75rem,env(safe-area-inset-right,0px))] max-sm:backdrop-blur-md">
-          <AnkiGradeBar
-            intervals={previews}
-            disabled={isReviewing}
-            onRate={(grade) => void handleRate(GRADE_TO_QUALITY[grade])}
-            className="w-full"
-          />
-        </div>
-      )}
-
-      {/* Review in Guide link — appears after rating "Again" on cards with source metadata */}
-      {guideLink && reviewMode && (
-        <div className="w-full max-w-xl mt-3">
-          <Link
-            to={guideLink.url}
-            className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-outline-variant bg-surface-container-low hover:bg-surface-container text-xs font-semibold text-on-surface transition"
-          >
-            <BookOpen size={13} />
-            Review: {guideLink.sectionName}
-          </Link>
-        </div>
-      )}
-
-      {/* Navigation (for Study mode) */}
-      {!reviewMode && (
-        <div className="flashcard-controls">
-          <button
-            className="btn btn-secondary btn-icon"
-            style={{ minWidth: 44, minHeight: 44 }}
-            onClick={handlePrev}
-            disabled={currentIndex === 0}
-            aria-label="Previous card"
-          >
-            <ChevronLeft size={18} />
-          </button>
-          <span className="flashcard-counter">
-            {currentIndex + 1} / {sessionQueue.length}
-          </span>
-          <button
-            className="btn btn-secondary btn-icon"
-            style={{ minWidth: 44, minHeight: 44 }}
-            onClick={handleNext}
-            disabled={currentIndex === sessionQueue.length - 1}
-            aria-label="Next card"
-          >
-            <ChevronRight size={18} />
-          </button>
-        </div>
-      )}
-
-      {/* Review mode counter */}
-      {reviewMode && !flipped && (
-        <div className="flashcard-controls">
-          <span className="flashcard-counter">
-            Card {currentIndex + 1} of {sessionQueue.length}
-          </span>
-        </div>
-      )}
-
-      {/* Cross-tool learning loop bar */}
-      <div className="flashcard-cross-tool-bar flex items-center justify-center gap-2 mt-4 flex-wrap">
-        {currentCard?.source_pillar_id && currentCard?.source_topic_id ? (
-          <Link
-            to={`${prefix}/guide/${currentCard.source_pillar_id}/${currentCard.source_topic_id}`}
-            className="btn btn-ghost btn-sm"
-            title="Open related guide topic blueprint and deep dive"
-          >
-            <BookOpen size={12} /> Guide Note
-          </Link>
-        ) : null}
-        {canvasCapability !== 'none' && (
-          <Link
-            to={canvasRoute}
-            className="btn btn-ghost btn-sm"
-            title={`Open ${canvasLabel}`}
-          >
-            <Layers size={12} /> {canvasLabel}
-          </Link>
-        )}
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          title="Ask Kit for deep explanation & tradeoffs"
-          onClick={() => {
-            const chatRoute = `${prefix}/chat`
-            try {
-              sessionStorage.setItem(
-                'toolbox_chat_draft',
-                `Explain this ${domainLabel} concept and its key tradeoffs:\n\n**${currentCard?.front || ''}**\n\n${currentCard?.back || ''}`,
-              )
-              window.dispatchEvent(new CustomEvent('toolbox-chat-draft'))
-              navigate(chatRoute)
-            } catch {
-              navigate(chatRoute)
-            }
-          }}
-        >
-          <MessageSquare size={12} /> Ask Kit
-        </button>
-      </div>
 
       {/* Elaborative Interrogation Modal Overlay */}
       {interceptorActive && (
-        <div className="modal-overlay">
+        <div className="modal-overlay" data-testid="why-interceptor-modal">
           <div className="rounded-2xl border border-outline-variant bg-surface-container-low p-6 w-full max-w-lg shadow-xl space-y-4">
             <div className="text-center space-y-1.5">
               <h2 className="font-serif text-xl font-normal text-on-surface">

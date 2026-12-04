@@ -10,18 +10,29 @@ import {
   type CardForNodeMatching,
 } from "../../shared/kits/kitSkeleton.ts";
 import { SYSTEM_DESIGN_KIT_SKELETON } from "../../shared/kits/systemDesignKit.ts";
-import { parseUtcTimestampMs } from "../srs/scheduler.ts";
+import {
+  deriveReviewElapsedDays,
+  parseUtcTimestampMs,
+  retrievability,
+} from "../srs/scheduler.ts";
+import { MASTERED_MIN_STABILITY_DAYS } from "./health.ts";
 
 export const MAX_REMEDIATION_CARDS = 3;
 export const MAX_CARDS_PER_LAPSE = MAX_REMEDIATION_CARDS;
 export const SHAKY_EASE = 2.3;
 export const SHAKY_INTERVAL_DAYS = 4;
+export const SHAKY_RETRIEVABILITY = 0.8;
+export const SHAKY_MIN_STABILITY_DAYS = 4;
 
 export interface RemediationCardRow extends CardForNodeMatching {
   id: string;
   state?: number | null;
   ease_factor?: number | null;
   interval?: number | null;
+  stability?: number | null;
+  difficulty?: number | null;
+  lapses?: number | null;
+  last_reviewed?: string | null;
   next_review?: string | null;
   prerequisite_id?: string | null;
 }
@@ -44,25 +55,72 @@ export interface QueuedRemediationItem {
 export function isShaky(
   card: Pick<
     RemediationCardRow,
-    "state" | "ease_factor" | "interval" | "next_review"
+    | "state"
+    | "ease_factor"
+    | "interval"
+    | "stability"
+    | "difficulty"
+    | "lapses"
+    | "last_reviewed"
+    | "next_review"
   >,
   now: Date = new Date(),
 ): boolean {
   const state = card.state || 0;
   if (state === 0) return true;
   if (state === 1 || state === 3) return true;
+  const nowMs = now.getTime();
+  const nextMs = parseUtcTimestampMs(card.next_review);
+  const isDue = Number.isFinite(nextMs) && nextMs <= nowMs;
+
+  if (
+    typeof card.stability === "number" &&
+    Number.isFinite(card.stability) &&
+    card.stability > 0
+  ) {
+    if (card.stability < SHAKY_MIN_STABILITY_DAYS) return true;
+    if ((card.interval || 0) < SHAKY_INTERVAL_DAYS) return true;
+    const elapsedDays = deriveReviewElapsedDays(card, card.stability, nowMs, {
+      minDays: 0,
+    });
+    const r = retrievability(elapsedDays, card.stability);
+    if (r < SHAKY_RETRIEVABILITY) return true;
+    if (isDue) return true;
+    if ((card.lapses ?? 0) >= 3 && card.stability < MASTERED_MIN_STABILITY_DAYS) {
+      return true;
+    }
+    return false;
+  }
+
+  // Legacy SM-2 fallback when stability is absent
   const ease = card.ease_factor ?? 2.5;
   if (ease < SHAKY_EASE) return true;
   if ((card.interval || 0) < SHAKY_INTERVAL_DAYS) return true;
-  const nextMs = parseUtcTimestampMs(card.next_review);
-  if (Number.isFinite(nextMs) && nextMs <= now.getTime()) return true;
+  if (isDue) return true;
   return false;
 }
 
+function weaknessScore(card: RemediationCardRow, nowMs: number): number {
+  if (
+    typeof card.stability === "number" &&
+    Number.isFinite(card.stability) &&
+    card.stability > 0
+  ) {
+    const elapsedDays = deriveReviewElapsedDays(card, card.stability, nowMs, {
+      minDays: 0,
+    });
+    return retrievability(elapsedDays, card.stability);
+  }
+  const ease = card.ease_factor ?? 2.5;
+  return (ease / 2.5) * 0.9;
+}
+
 function byWeakness(a: RemediationCardRow, b: RemediationCardRow): number {
-  const easeA = a.ease_factor ?? 2.5;
-  const easeB = b.ease_factor ?? 2.5;
-  if (easeA !== easeB) return easeA - easeB;
+  const nowMs = Date.now();
+  const scoreDiff = weaknessScore(a, nowMs) - weaknessScore(b, nowMs);
+  if (Math.abs(scoreDiff) > 1e-6) return scoreDiff;
+  const lapseDiff = (b.lapses ?? 0) - (a.lapses ?? 0);
+  if (lapseDiff !== 0) return lapseDiff;
   const nextA = parseUtcTimestampMs(a.next_review);
   const nextB = parseUtcTimestampMs(b.next_review);
   return (Number.isFinite(nextA) ? nextA : 0) - (Number.isFinite(nextB) ? nextB : 0);
@@ -142,6 +200,7 @@ function kitRemediationCards(
   return db
     .prepare(
       `SELECT f.id, f.node_id, f.front, f.back, f.state, f.ease_factor, f.interval,
+              f.stability, f.difficulty, f.lapses, f.last_reviewed,
               f.next_review, f.prerequisite_id, f.source_topic_id
        FROM flashcards f
        JOIN decks d ON d.ownerId = f.ownerId AND d.id = f.deck_id

@@ -1,3 +1,24 @@
+import {
+  DAY_MS,
+  FSRS6_W20,
+  computeFsrsRetrievabilityPct,
+  deriveReviewElapsedDays,
+  parseUtcTimestampMs,
+  retrievability,
+} from "../../shared/srs/fsrsCore.ts";
+
+export {
+  DAY_MS,
+  FSRS6_W20,
+  computeFsrsRetrievabilityPct,
+  deriveReviewElapsedDays,
+  parseUtcTimestampMs,
+  retrievability,
+};
+
+export const DESIRED_RETENTION_MIN = 0.75;
+export const DESIRED_RETENTION_MAX = 0.97;
+
 export const FSRS6_DEFAULT_WEIGHTS = [
   0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666,
   0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658,
@@ -48,7 +69,6 @@ export interface SrsNextState {
   last_reviewed: string;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const MIN_MS = 60 * 1000;
 
 export const DEFAULT_DECK_SETTINGS: DeckSettings = {
@@ -69,16 +89,6 @@ export const DEFAULT_DECK_SETTINGS: DeckSettings = {
 
 function clamp(min: number, max: number, value: number): number {
   return Math.min(max, Math.max(min, value));
-}
-
-export function parseUtcTimestampMs(raw: string | null | undefined): number {
-  if (!raw || typeof raw !== "string") return NaN;
-  const trimmed = raw.trim();
-  if (!trimmed) return NaN;
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)) {
-    return Date.parse(`${trimmed.replace(" ", "T")}Z`);
-  }
-  return Date.parse(trimmed);
 }
 
 function toFiniteOrUndefined(val: unknown): number | undefined {
@@ -114,7 +124,63 @@ function sanitizeFiniteFloat(
 
 export function clampDesiredRetention(value: number | undefined | null): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return 0.9;
-  return clamp(0.75, 0.97, value);
+  return clamp(DESIRED_RETENTION_MIN, DESIRED_RETENTION_MAX, value);
+}
+
+/**
+ * Parses a browser `getTimezoneOffset()` value (minutes = UTC - local).
+ * Clamps valid finite offsets to [-840, 840]; returns null if absent or invalid.
+ */
+export function parseTzOffsetMinutes(raw: unknown): number | null {
+  const n = toFiniteOrUndefined(raw);
+  if (n === undefined) return null;
+  const rounded = Math.round(n);
+  if (rounded < -840 || rounded > 840) return null;
+  return rounded;
+}
+
+/**
+ * Returns a SQLite date/datetime modifier string matching the client's timezone
+ * (falling back to `'localtime'` when no client offset was sent).
+ */
+export function resolveSqliteTzModifier(
+  tzOffsetMinutes?: number | null,
+): string {
+  if (typeof tzOffsetMinutes !== "number" || !Number.isFinite(tzOffsetMinutes)) {
+    return "localtime";
+  }
+  const shiftMinutes = -clamp(-840, 840, Math.round(tzOffsetMinutes));
+  return `${shiftMinutes >= 0 ? "+" : ""}${shiftMinutes} minutes`;
+}
+
+/**
+ * Formats YYYY-MM-DD for `nowMs` in the caller's timezone (or server local time).
+ */
+export function resolveLocalDateString(
+  tzOffsetMinutes?: number | null,
+  nowMs: number = Date.now(),
+): string {
+  if (typeof tzOffsetMinutes === "number" && Number.isFinite(tzOffsetMinutes)) {
+    const clamped = clamp(-840, 840, Math.round(tzOffsetMinutes));
+    return new Date(nowMs - clamped * 60_000).toISOString().slice(0, 10);
+  }
+  const d = new Date(nowMs);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function localDayNumber(
+  utcMs: number,
+  tzOffsetMinutes?: number | null,
+): number {
+  if (typeof tzOffsetMinutes === "number" && Number.isFinite(tzOffsetMinutes)) {
+    const clamped = clamp(-840, 840, Math.round(tzOffsetMinutes));
+    return Math.floor((utcMs - clamped * 60_000) / DAY_MS);
+  }
+  const d = new Date(utcMs);
+  return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY_MS);
 }
 
 export function parseDeckSettings(
@@ -202,18 +268,6 @@ export function parseDeckSettings(
       10.0,
     ),
   };
-}
-
-export function retrievability(
-  elapsedDays: number,
-  stability: number,
-  w20: number = FSRS6_DEFAULT_WEIGHTS[20],
-): number {
-  if (!(stability > 0)) return 0;
-  const t = Math.max(0, elapsedDays);
-  if (t === 0) return 1;
-  const factor = Math.pow(0.9, -1 / w20) - 1;
-  return Math.pow(1 + (factor * t) / stability, -w20);
 }
 
 export function nextIntervalDays(
@@ -379,39 +433,6 @@ function highConfidenceAgainMins(stepMins: number): number {
   if (stepMins >= 2) return Math.round(stepMins / 2);
   if (stepMins >= 1) return 1;
   return stepMins / 2;
-}
-
-export function deriveReviewElapsedDays(
-  card: Pick<SrsCardInput, "last_reviewed" | "next_review" | "interval">,
-  fallbackStability: number,
-  nowMs: number,
-  opts: { minDays?: number } = {},
-): number {
-  const minDays = opts.minDays ?? 0.5;
-  const scheduledInterval = card.interval || fallbackStability;
-  const lastMs = card.last_reviewed
-    ? parseUtcTimestampMs(card.last_reviewed)
-    : Number.NaN;
-  const nextMs = card.next_review
-    ? parseUtcTimestampMs(card.next_review)
-    : Number.NaN;
-
-  if (Number.isFinite(lastMs)) {
-    // If FIRe extended next_review into the future without modifying last_reviewed,
-    // measure elapsed time from the implied post-credit anchor when it is newer than last_reviewed.
-    if (Number.isFinite(nextMs) && nextMs > nowMs && scheduledInterval > 0) {
-      const anchorMs = nextMs - scheduledInterval * DAY_MS;
-      if (anchorMs > lastMs) {
-        return Math.max(0, (nowMs - anchorMs) / DAY_MS);
-      }
-    }
-    return Math.max(0, (nowMs - lastMs) / DAY_MS);
-  }
-  if (Number.isFinite(nextMs)) {
-    const daysUntilDue = (nextMs - nowMs) / DAY_MS;
-    return Math.max(minDays, scheduledInterval - daysUntilDue);
-  }
-  return Math.max(minDays, scheduledInterval);
 }
 
 export function calculateNextSrsState(
@@ -693,11 +714,16 @@ export function getCardPreviews(
   };
 }
 
-export function formatRelativeTime(dateStr: string | null | undefined): string {
+export function formatRelativeTime(
+  dateStr: string | null | undefined,
+  opts: { tzOffsetMinutes?: number | null; nowMs?: number } = {},
+): string {
   const dateMs = parseUtcTimestampMs(dateStr);
   if (!Number.isFinite(dateMs)) return "Never studied";
-  const diffMs = Date.now() - dateMs;
-  const diffDays = Math.floor(diffMs / DAY_MS);
+  const nowMs = opts.nowMs ?? Date.now();
+  const diffDays =
+    localDayNumber(nowMs, opts.tzOffsetMinutes) -
+    localDayNumber(dateMs, opts.tzOffsetMinutes);
   if (diffDays <= 0) return "Today";
   if (diffDays === 1) return "Yesterday";
   return `${diffDays} days ago`;

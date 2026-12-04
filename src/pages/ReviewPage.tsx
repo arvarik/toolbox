@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useNavigate, useSearchParams } from 'react-router'
 import {
   ArrowLeft,
   Flame,
@@ -9,6 +9,7 @@ import {
   PenLine,
   Wrench,
 } from 'lucide-react'
+import { computeFsrsRetrievabilityPct } from '../../shared/srs/fsrsCore.ts'
 import MarkdownRenderer from '../components/shared/MarkdownRenderer'
 import type { SrsPreviews } from '../components/study/FlashcardView'
 import {
@@ -23,29 +24,11 @@ import useAppStore from '../stores/appStore'
 import { useKitStore } from '../stores/useKitStore'
 import { flashcardsApi } from '../utils/api'
 
-const DAY_MS = 24 * 60 * 60 * 1000
-const FSRS6_DECAY = 0.1542
-const FSRS6_FACTOR = Math.pow(0.9, -1 / FSRS6_DECAY) - 1
-
 const GRADE_TO_QUALITY: Record<AnkiGrade, 1 | 3 | 4 | 5> = {
   again: 1,
   hard: 3,
   good: 4,
   easy: 5,
-}
-
-function computeFsrsRetrievabilityPct(card: DueReviewCard): number | null {
-  const s = card.stability
-  if (typeof s !== 'number' || !Number.isFinite(s) || s <= 0) return null
-  let elapsedDays = 0
-  if (card.last_reviewed) {
-    const lastMs = Date.parse(card.last_reviewed)
-    if (Number.isFinite(lastMs)) {
-      elapsedDays = Math.max(0, (Date.now() - lastMs) / DAY_MS)
-    }
-  }
-  const r = Math.pow(1 + (FSRS6_FACTOR * elapsedDays) / s, -FSRS6_DECAY)
-  return Math.round(Math.max(0, Math.min(1, r)) * 100)
 }
 
 export interface DueReviewCard {
@@ -56,6 +39,8 @@ export interface DueReviewCard {
   state?: number
   stability?: number | null
   difficulty?: number | null
+  interval?: number | null
+  next_review?: string | null
   last_reviewed?: string | null
   deckName?: string
   is_remediation?: number
@@ -80,6 +65,8 @@ interface ReviewResponse extends DueReviewCard {
 
 export default function ReviewPage() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const kitParam = searchParams.get('kit')?.trim() || ''
   const addToast = useAppStore((s) => s.addToast)
 
   const [queue, setQueue] = useState<DueReviewCard[]>([])
@@ -104,9 +91,12 @@ export default function ReviewPage() {
   const kitsTouchedRef = useRef<Set<string>>(new Set())
 
   const loadDueQueue = useCallback(async () => {
-    void useKitStore.getState().selectKitBySlug(null)
+    setLoading(true)
+    setCurrentIndex(0)
+    setSessionDone(false)
+    void useKitStore.getState().selectKitBySlug(kitParam || null)
     try {
-      const rows = (await flashcardsApi.dueAll('all')) as DueReviewCard[] | null
+      const rows = (await flashcardsApi.dueAll(kitParam || 'all')) as DueReviewCard[] | null
       setQueue(Array.isArray(rows) ? rows : [])
     } catch (err) {
       addToast({
@@ -114,12 +104,12 @@ export default function ReviewPage() {
         message:
           err instanceof Error
             ? err.message
-            : 'Failed to load cross-Kit review queue',
+            : 'Failed to load review queue',
       })
     } finally {
       setLoading(false)
     }
-  }, [addToast])
+  }, [addToast, kitParam])
 
   useEffect(() => {
     void loadDueQueue()

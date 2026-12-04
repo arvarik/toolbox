@@ -38,7 +38,7 @@ interface GraphResponse {
 
 /**
  * The Knowledge Graph page (/graph): an interactive prerequisite map of
- * every curriculum concept, colored by live SM-2 memory health.
+ * every curriculum concept, colored by live FSRS-6 memory health.
  */
 export default function GraphPage() {
   const addToast = useAppStore((s) => s.addToast)
@@ -259,6 +259,7 @@ export default function GraphPage() {
           visibleIds={visibleIds}
           trackOrder={trackOrder}
           selectedId={selectedId}
+          hasActiveTrack={Boolean(activeTrack)}
           onSelect={setSelectedId}
         />
 

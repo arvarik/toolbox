@@ -534,12 +534,12 @@
   left: max(var(--space-4), env(safe-area-inset-left, 0px));
   bottom: max(var(--space-4), env(safe-area-inset-bottom, 0px));
   right: auto;
-  max-width: 560px;
+  max-width: min(560px, calc(100% - 120px));
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-accent);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-line-strong);
   border-radius: var(--radius-lg);
   padding: var(--space-3) var(--space-4);
   box-shadow: var(--shadow-lg);

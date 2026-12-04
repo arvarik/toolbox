@@ -13,9 +13,11 @@ import {
 } from "../srs/scheduler.ts";
 
 export const MASTERED_MIN_EASE = 2.5;
+export const MASTERED_MIN_STABILITY_DAYS = 21;
 export const MASTERED_MIN_INTERVAL_DAYS = 21;
 export const DUE_SOON_HOURS = 48;
 export const FRAGILE_EASE = 2.0;
+export const FRAGILE_RETRIEVABILITY = 0.7;
 export const PREREQ_SATISFIED_RATIO = 0.6;
 
 export type CardHealthStatus =
@@ -77,10 +79,31 @@ export function cardStatus(
   if (state === 0) return "new";
   if (state === 1) return "learning";
   if (state === 3) return "lapsed";
+  const nowMs = now.getTime();
+  const nextMs = parseUtcTimestampMs(card.next_review);
+  const isDue = Number.isFinite(nextMs) && nextMs <= nowMs;
+
+  if (
+    typeof card.stability === "number" &&
+    Number.isFinite(card.stability) &&
+    card.stability > 0
+  ) {
+    const elapsedDays = deriveReviewElapsedDays(card, card.stability, nowMs, {
+      minDays: 0,
+    });
+    const r = retrievability(elapsedDays, card.stability);
+    if (r < FRAGILE_RETRIEVABILITY) return "lapsed";
+    if (isDue) return "due";
+    if (card.stability >= MASTERED_MIN_STABILITY_DAYS) {
+      return "mastered";
+    }
+    return "maturing";
+  }
+
+  // Legacy SM-2 fallback for un-migrated cards with stability == null
   const ease = card.ease_factor ?? 2.5;
   if (ease < FRAGILE_EASE) return "lapsed";
-  const nextMs = parseUtcTimestampMs(card.next_review);
-  if (Number.isFinite(nextMs) && nextMs <= now.getTime()) return "due";
+  if (isDue) return "due";
   if (
     ease >= MASTERED_MIN_EASE &&
     (card.interval || 0) >= MASTERED_MIN_INTERVAL_DAYS

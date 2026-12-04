@@ -17,12 +17,16 @@ import {
   upsertRagChunk,
 } from "../search/hybridSearch.ts";
 import {
+  DESIRED_RETENTION_MAX,
+  DESIRED_RETENTION_MIN,
   calculateNextSrsState,
-  clampDesiredRetention,
   getCardPreviews,
   formatRelativeTime,
   parseDeckSettings,
+  parseTzOffsetMinutes,
   parseUtcTimestampMs,
+  resolveLocalDateString,
+  resolveSqliteTzModifier,
   type DeckSettings,
   type SrsNextState,
 } from "../srs/scheduler.ts";
@@ -160,17 +164,74 @@ function applyRemediation<T extends FlashcardRow>(
   return [...missing, ...leading, ...rest];
 }
 
+function readTzOffset(req: Request): number | null {
+  const body =
+    req.body && typeof req.body === "object" && !Array.isArray(req.body)
+      ? (req.body as Record<string, unknown>)
+      : undefined;
+  return parseTzOffsetMinutes(
+    req.header("x-timezone-offset") ?? req.query?.tzOffset ?? body?.tzOffset,
+  );
+}
+
+const PREREQ_UNLOCKED_F_SQL = `
+  (f.prerequisite_id IS NULL OR f.prerequisite_id = '' OR NOT EXISTS (
+    SELECT 1 FROM flashcards p
+    WHERE p.ownerId = f.ownerId
+      AND p.id = f.prerequisite_id
+      AND NOT (p.state = 2 AND COALESCE(p.interval, 0) >= 1)
+  ))
+`;
+
+function loadTodayCountsByDeck(
+  scope: Scope,
+  resolvedKitId: string | null,
+  tzOffsetMinutes?: number | null,
+): Map<string, { newToday: number; revToday: number }> {
+  const tzMod = resolveSqliteTzModifier(tzOffsetMinutes);
+  const localDate = resolveLocalDateString(tzOffsetMinutes);
+  const rows = db
+    .prepare(
+      `SELECT f.deck_id,
+              COALESCE(SUM(CASE WHEN f.repetitions = 1 AND COALESCE(f.lapses, 0) = 0 THEN 1 ELSE 0 END), 0) AS new_today,
+              COALESCE(SUM(CASE WHEN f.repetitions > 1 OR COALESCE(f.lapses, 0) > 0 THEN 1 ELSE 0 END), 0) AS rev_today
+       FROM flashcards f
+       JOIN decks d ON d.ownerId = f.ownerId AND d.id = f.deck_id
+       WHERE f.ownerId = ? ${resolvedKitId ? "AND d.kit_id = ?" : ""}
+         AND f.last_reviewed IS NOT NULL
+         AND f.last_reviewed >= date('now', '-2 days')
+         AND date(f.last_reviewed, ?) = ?
+       GROUP BY f.deck_id`,
+    )
+    .all(
+      ...(resolvedKitId
+        ? [scope.ownerId, resolvedKitId, tzMod, localDate]
+        : [scope.ownerId, tzMod, localDate]),
+    ) as Array<{ deck_id: string; new_today: number; rev_today: number }>;
+
+  const map = new Map<string, { newToday: number; revToday: number }>();
+  for (const row of rows) {
+    map.set(row.deck_id, {
+      newToday: row.new_today || 0,
+      revToday: row.rev_today || 0,
+    });
+  }
+  return map;
+}
+
 router.get("/", (req, res) => {
   const scope = scopeOf(req);
   const kit = resolveActiveKit(req, db, scope);
+  const tzOffsetMinutes = readTzOffset(req);
+  const countsByDeck = loadTodayCountsByDeck(scope, kit.id, tzOffsetMinutes);
 
   const results = db
     .prepare(
       `SELECT d.*,
          COUNT(f.id) as card_count,
-         SUM(CASE WHEN f.id IS NOT NULL AND (f.state = 0 OR f.state IS NULL) THEN 1 ELSE 0 END) as new_count,
-         SUM(CASE WHEN f.state IN (1, 3) THEN 1 ELSE 0 END) as learn_count,
-         SUM(CASE WHEN f.state = 2 AND (f.next_review IS NULL OR datetime(f.next_review) <= datetime('now')) THEN 1 ELSE 0 END) as due_count,
+         SUM(CASE WHEN f.id IS NOT NULL AND (f.state = 0 OR f.state IS NULL) AND ${PREREQ_UNLOCKED_F_SQL} THEN 1 ELSE 0 END) as new_count,
+         SUM(CASE WHEN f.state IN (1, 3) AND ${PREREQ_UNLOCKED_F_SQL} THEN 1 ELSE 0 END) as learn_count,
+         SUM(CASE WHEN f.state = 2 AND (f.next_review IS NULL OR datetime(f.next_review) <= datetime('now')) AND ${PREREQ_UNLOCKED_F_SQL} THEN 1 ELSE 0 END) as due_count,
          MAX(datetime(f.last_reviewed)) as last_reviewed_raw,
          SUM(CASE WHEN f.repetitions > 0 THEN 1 ELSE 0 END) as reviewed_count
        FROM decks d
@@ -195,16 +256,30 @@ router.get("/", (req, res) => {
     const reviewedCount = row.reviewed_count || 0;
     const progress =
       cardCount > 0 ? Math.round((reviewedCount / cardCount) * 100) : 0;
+    const settings = parseDeckSettings(row.settings);
+    const today = countsByDeck.get(row.id) ?? { newToday: 0, revToday: 0 };
+    const totalDue = row.due_count || 0;
+    const totalNew = row.new_count || 0;
+    const dueCount = Math.min(
+      totalDue,
+      Math.max(0, settings.review_limit - today.revToday),
+    );
+    const newCount = Math.min(
+      totalNew,
+      Math.max(0, settings.new_limit - today.newToday),
+    );
 
     const { last_reviewed_raw, reviewed_count: _rev, ...deck } = row;
     return {
       ...deck,
-      new_count: row.new_count || 0,
+      new_count: newCount,
       learn_count: row.learn_count || 0,
-      due_count: row.due_count || 0,
-      settings: parseDeckSettings(row.settings),
+      due_count: dueCount,
+      total_new_count: totalNew,
+      total_due_count: totalDue,
+      settings,
       progress,
-      last_studied: formatRelativeTime(last_reviewed_raw),
+      last_studied: formatRelativeTime(last_reviewed_raw, { tzOffsetMinutes }),
     };
   });
 
@@ -252,7 +327,7 @@ interface JoinedDeckRow {
 
 export function collectDueReviewQueue(
   scope: Scope,
-  opts: { kitSelector?: string | null } = {},
+  opts: { kitSelector?: string | null; tzOffsetMinutes?: number | null } = {},
 ): Array<FlashcardRow & Record<string, unknown>> {
   const resolvedKitId = resolveOptionalKitId(scope, opts.kitSelector);
   const kitParams = resolvedKitId ? [scope.ownerId, resolvedKitId] : [scope.ownerId];
@@ -269,32 +344,11 @@ export function collectDueReviewQueue(
 
   if (allDecks.length === 0) return [];
 
-  const todayCounts = db
-    .prepare(
-      `SELECT f.deck_id,
-              COALESCE(SUM(CASE WHEN f.repetitions = 1 AND COALESCE(f.lapses, 0) = 0 THEN 1 ELSE 0 END), 0) AS new_today,
-              COALESCE(SUM(CASE WHEN f.repetitions > 1 OR COALESCE(f.lapses, 0) > 0 THEN 1 ELSE 0 END), 0) AS rev_today
-       FROM flashcards f
-       JOIN decks d ON d.ownerId = f.ownerId AND d.id = f.deck_id
-       WHERE f.ownerId = ? ${resolvedKitId ? "AND d.kit_id = ?" : ""}
-         AND f.last_reviewed IS NOT NULL
-         AND f.last_reviewed >= date('now', '-2 days')
-         AND date(f.last_reviewed, 'localtime') = date('now', 'localtime')
-       GROUP BY f.deck_id`,
-    )
-    .all(...kitParams) as Array<{
-    deck_id: string;
-    new_today: number;
-    rev_today: number;
-  }>;
-
-  const countsByDeck = new Map<string, { newToday: number; revToday: number }>();
-  for (const row of todayCounts) {
-    countsByDeck.set(row.deck_id, {
-      newToday: row.new_today || 0,
-      revToday: row.rev_today || 0,
-    });
-  }
+  const countsByDeck = loadTodayCountsByDeck(
+    scope,
+    resolvedKitId,
+    opts.tzOffsetMinutes,
+  );
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -409,12 +463,20 @@ export function collectDueReviewQueue(
 
 router.get(["/all/cards/due", "/interleaved/due"], (req, res) => {
   const scope = scopeOf(req);
-  res.json(collectDueReviewQueue(scope, { kitSelector: readOptionalKitSelector(req) }));
+  res.json(
+    collectDueReviewQueue(scope, {
+      kitSelector: readOptionalKitSelector(req),
+      tzOffsetMinutes: readTzOffset(req),
+    }),
+  );
 });
 
 router.get("/stats", (req, res) => {
   const scope = scopeOf(req);
   const resolvedKitId = resolveOptionalKitId(scope, readOptionalKitSelector(req));
+  const tzOffsetMinutes = readTzOffset(req);
+  const tzMod = resolveSqliteTzModifier(tzOffsetMinutes);
+  const localDate = resolveLocalDateString(tzOffsetMinutes);
 
   const row = db
     .prepare(
@@ -435,19 +497,21 @@ router.get("/stats", (req, res) => {
            WHEN f.id IS NOT NULL AND f.state = 2
            THEN 1 ELSE 0 END), 0) AS reviewCount,
          COALESCE(SUM(CASE
-           WHEN f.id IS NOT NULL AND f.state = 2 AND COALESCE(f.interval, 0) >= 21
+           WHEN f.id IS NOT NULL AND f.state = 2 AND COALESCE(f.stability, f.interval, 0) >= 21
            THEN 1 ELSE 0 END), 0) AS masteredCount,
          COALESCE(SUM(CASE
            WHEN f.id IS NOT NULL AND f.last_reviewed IS NOT NULL
              AND f.last_reviewed >= date('now', '-2 days')
-             AND date(f.last_reviewed, 'localtime') = date('now', 'localtime')
+             AND date(f.last_reviewed, ?) = ?
            THEN 1 ELSE 0 END), 0) AS reviewedTodayCount
        FROM decks d
        LEFT JOIN flashcards f ON f.ownerId = d.ownerId AND f.deck_id = d.id
        WHERE d.ownerId = ? ${resolvedKitId ? "AND d.kit_id = ?" : ""}`,
     )
     .get(
-      ...(resolvedKitId ? [scope.ownerId, resolvedKitId] : [scope.ownerId]),
+      ...(resolvedKitId
+        ? [tzMod, localDate, scope.ownerId, resolvedKitId]
+        : [tzMod, localDate, scope.ownerId]),
     ) as {
     deckCount: number;
     cardCount: number;
@@ -496,6 +560,9 @@ router.get("/:id", (req, res) => {
     return;
   }
 
+  const tzOffsetMinutes = readTzOffset(req);
+  const tzMod = resolveSqliteTzModifier(tzOffsetMinutes);
+  const localDate = resolveLocalDateString(tzOffsetMinutes);
   const settings = parseDeckSettings(deck.settings);
   const cards = db
     .prepare(
@@ -503,20 +570,54 @@ router.get("/:id", (req, res) => {
     )
     .all(scope.ownerId, req.params.id) as FlashcardRow[];
 
+  const lockedRows = db
+    .prepare(
+      `SELECT id FROM flashcards
+       WHERE ownerId = ? AND deck_id = ? AND NOT ${PREREQ_UNLOCKED_SQL}`,
+    )
+    .all(scope.ownerId, req.params.id) as Array<{ id: string }>;
+  const lockedIds = new Set(lockedRows.map((r) => r.id));
+
+  const todayRow = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN repetitions = 1 AND COALESCE(lapses, 0) = 0 THEN 1 ELSE 0 END), 0) AS newToday,
+         COALESCE(SUM(CASE WHEN repetitions > 1 OR COALESCE(lapses, 0) > 0 THEN 1 ELSE 0 END), 0) AS reviewsToday
+       FROM flashcards
+       WHERE ownerId = ? AND deck_id = ?
+         AND last_reviewed IS NOT NULL
+         AND last_reviewed >= date('now', '-2 days')
+         AND date(last_reviewed, ?) = ?`,
+    )
+    .get(scope.ownerId, req.params.id, tzMod, localDate) as {
+    newToday: number;
+    reviewsToday: number;
+  };
+
   const cardsWithPreviews = cards.map((c) => ({
     ...c,
     srs_previews: getCardPreviews(c, settings),
   }));
 
   const nowMs = Date.now();
-  const newCount = cards.filter((c) => (c.state || 0) === 0).length;
-  const learnCount = cards.filter((c) => c.state === 1 || c.state === 3).length;
-  const dueCount = cards.filter((c) => {
+  const unlockedCards = cards.filter((c) => !lockedIds.has(c.id));
+  const totalNewCount = unlockedCards.filter((c) => (c.state || 0) === 0).length;
+  const learnCount = unlockedCards.filter((c) => c.state === 1 || c.state === 3).length;
+  const totalDueCount = unlockedCards.filter((c) => {
     if ((c.state || 0) !== 2) return false;
     if (!c.next_review) return true;
     const nextMs = parseUtcTimestampMs(c.next_review);
     return !Number.isFinite(nextMs) || nextMs <= nowMs;
   }).length;
+
+  const newCount = Math.min(
+    totalNewCount,
+    Math.max(0, settings.new_limit - (todayRow.newToday || 0)),
+  );
+  const dueCount = Math.min(
+    totalDueCount,
+    Math.max(0, settings.review_limit - (todayRow.reviewsToday || 0)),
+  );
 
   const reviewedCount = cards.filter((c) => c.repetitions > 0).length;
   const progress =
@@ -538,8 +639,10 @@ router.get("/:id", (req, res) => {
     new_count: newCount,
     learn_count: learnCount,
     due_count: dueCount,
+    total_new_count: totalNewCount,
+    total_due_count: totalDueCount,
     progress,
-    last_studied: formatRelativeTime(maxLastReviewed),
+    last_studied: formatRelativeTime(maxLastReviewed, { tzOffsetMinutes }),
   });
 });
 
@@ -689,9 +792,12 @@ router.put("/:deckId/settings", (req, res) => {
     new_limit,
     review_limit,
     steps,
+    learning_steps,
     lapse_steps,
+    relearning_steps,
     easy_bonus,
     desired_retention,
+    interval_modifier,
   } = (req.body ?? {}) as Record<string, unknown>;
 
   const existing = getOwnedDeck(scope, req.params.deckId);
@@ -701,13 +807,21 @@ router.put("/:deckId/settings", (req, res) => {
   }
 
   const parsedSteps =
-    steps !== undefined ? parseValidStepSpec(steps, "steps") : undefined;
+    steps !== undefined
+      ? parseValidStepSpec(steps, "steps")
+      : learning_steps !== undefined
+        ? parseValidStepSpec(learning_steps, "learning_steps")
+        : undefined;
   const parsedLapseSteps =
     lapse_steps !== undefined
       ? parseValidStepSpec(lapse_steps, "lapse_steps")
-      : undefined;
+      : relearning_steps !== undefined
+        ? parseValidStepSpec(relearning_steps, "relearning_steps")
+        : undefined;
 
   const currentSettings = parseDeckSettings(existing.settings);
+  const nextSteps = parsedSteps ?? (currentSettings.steps || "1m 10m");
+  const nextLapseSteps = parsedLapseSteps ?? (currentSettings.lapse_steps || "10m");
   const updatedSettings: DeckSettings = {
     ...currentSettings,
     new_limit:
@@ -726,8 +840,10 @@ router.put("/:deckId/settings", (req, res) => {
             max: 10_000,
           })
         : currentSettings.review_limit,
-    steps: parsedSteps ?? (currentSettings.steps || "1m 10m"),
-    lapse_steps: parsedLapseSteps ?? (currentSettings.lapse_steps || "10m"),
+    steps: nextSteps,
+    learning_steps: nextSteps,
+    lapse_steps: nextLapseSteps,
+    relearning_steps: nextLapseSteps,
     easy_bonus:
       easy_bonus !== undefined
         ? parseStrictSettingNumber(easy_bonus, "easy_bonus", {
@@ -735,14 +851,19 @@ router.put("/:deckId/settings", (req, res) => {
             max: 10.0,
           })
         : currentSettings.easy_bonus,
+    interval_modifier:
+      interval_modifier !== undefined
+        ? parseStrictSettingNumber(interval_modifier, "interval_modifier", {
+            min: 0.1,
+            max: 10.0,
+          })
+        : currentSettings.interval_modifier,
     desired_retention:
       desired_retention !== undefined
-        ? clampDesiredRetention(
-            parseStrictSettingNumber(desired_retention, "desired_retention", {
-              min: 0.5,
-              max: 0.99,
-            }),
-          )
+        ? parseStrictSettingNumber(desired_retention, "desired_retention", {
+            min: DESIRED_RETENTION_MIN,
+            max: DESIRED_RETENTION_MAX,
+          })
         : currentSettings.desired_retention,
   };
 
@@ -799,7 +920,10 @@ export function deckSessionCards(
   scope: Scope,
   deckId: string,
   settings: DeckSettings,
+  tzOffsetMinutes?: number | null,
 ): FlashcardRow[] {
+  const tzMod = resolveSqliteTzModifier(tzOffsetMinutes);
+  const localDate = resolveLocalDateString(tzOffsetMinutes);
   const todayRow = db
     .prepare(
       `SELECT
@@ -809,9 +933,9 @@ export function deckSessionCards(
        WHERE ownerId = ? AND deck_id = ?
          AND last_reviewed IS NOT NULL
          AND last_reviewed >= date('now', '-2 days')
-         AND date(last_reviewed, 'localtime') = date('now', 'localtime')`,
+         AND date(last_reviewed, ?) = ?`,
     )
-    .get(scope.ownerId, deckId) as { newToday: number; reviewsToday: number };
+    .get(scope.ownerId, deckId, tzMod, localDate) as { newToday: number; reviewsToday: number };
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -877,7 +1001,7 @@ router.get("/:deckId/cards/due", (req, res) => {
   const settings = parseDeckSettings(deck.settings);
   const combined = applyRemediation(
     scope,
-    deckSessionCards(scope, deckId, settings),
+    deckSessionCards(scope, deckId, settings, readTzOffset(req)),
     deckId,
     deck.kit_id,
   );
@@ -1143,11 +1267,37 @@ router.put(
       return;
     }
 
-    const { front, back, position, prerequisite_id } = (req.body ?? {}) as {
+    const {
+      front,
+      back,
+      position,
+      prerequisite_id,
+      node_id,
+      source_pillar_id,
+      source_topic_id,
+      source_section_id,
+    } = (req.body ?? {}) as {
       front?: unknown;
       back?: unknown;
       position?: unknown;
       prerequisite_id?: unknown;
+      node_id?: unknown;
+      source_pillar_id?: unknown;
+      source_topic_id?: unknown;
+      source_section_id?: unknown;
+    };
+
+    const parseOptionalMetaField = (
+      raw: unknown,
+      field: string,
+    ): string | null | undefined => {
+      if (raw === undefined) return undefined;
+      if (raw === null) return null;
+      if (typeof raw !== "string") {
+        throw new ValidationError(`${field} must be a string or null`);
+      }
+      const trimmed = raw.trim();
+      return trimmed ? trimmed.slice(0, 200) : null;
     };
 
     let safeFront: string | null = null;
@@ -1178,12 +1328,33 @@ router.put(
       safePos = position;
     }
 
+    const nextNodeId = parseOptionalMetaField(node_id, "node_id");
+    const nextSourcePillarId = parseOptionalMetaField(
+      source_pillar_id,
+      "source_pillar_id",
+    );
+    const nextSourceTopicId = parseOptionalMetaField(
+      source_topic_id,
+      "source_topic_id",
+    );
+    const nextSourceSectionId = parseOptionalMetaField(
+      source_section_id,
+      "source_section_id",
+    );
+
     const current = db
       .prepare(
-        "SELECT prerequisite_id FROM flashcards WHERE ownerId = ? AND id = ? AND deck_id = ?",
+        `SELECT prerequisite_id, node_id, source_pillar_id, source_topic_id, source_section_id
+         FROM flashcards WHERE ownerId = ? AND id = ? AND deck_id = ?`,
       )
       .get(scope.ownerId, cardId, deckId) as
-      | { prerequisite_id: string | null }
+      | {
+          prerequisite_id: string | null;
+          node_id: string | null;
+          source_pillar_id: string | null;
+          source_topic_id: string | null;
+          source_section_id: string | null;
+        }
       | undefined;
     if (!current) {
       res.status(404).json({ message: "Card not found" });
@@ -1202,6 +1373,10 @@ router.put(
            back = COALESCE(?, back),
            position = COALESCE(?, position),
            prerequisite_id = ?,
+           node_id = ?,
+           source_pillar_id = ?,
+           source_topic_id = ?,
+           source_section_id = ?,
            updated_at = datetime('now')
          WHERE ownerId = ? AND id = ? AND deck_id = ?`,
       ).run(
@@ -1209,6 +1384,16 @@ router.put(
         safeBack,
         safePos,
         newPrereq,
+        nextNodeId !== undefined ? nextNodeId : current.node_id,
+        nextSourcePillarId !== undefined
+          ? nextSourcePillarId
+          : current.source_pillar_id,
+        nextSourceTopicId !== undefined
+          ? nextSourceTopicId
+          : current.source_topic_id,
+        nextSourceSectionId !== undefined
+          ? nextSourceSectionId
+          : current.source_section_id,
         scope.ownerId,
         cardId,
         deckId,
@@ -1245,11 +1430,13 @@ export function saveReview(
   cardId: string,
   updated: SrsNextState,
   quality?: number,
+  tzOffsetMinutes?: number | null,
 ): void {
   const shouldResolveRemediation =
     quality !== undefined
       ? quality >= 3
       : updated.state === 2 || updated.learning_step > 0;
+  const localDate = resolveLocalDateString(tzOffsetMinutes);
 
   db.transaction(() => {
     db.prepare(
@@ -1283,9 +1470,9 @@ export function saveReview(
 
     db.prepare(
       `INSERT INTO study_sessions (ownerId, date, count)
-       VALUES (?, date('now', 'localtime'), 1)
+       VALUES (?, ?, 1)
        ON CONFLICT(ownerId, date) DO UPDATE SET count = count + 1`,
-    ).run(scope.ownerId);
+    ).run(scope.ownerId, localDate);
 
     if (shouldResolveRemediation) {
       db.prepare(
@@ -1350,7 +1537,7 @@ function handleReview(req: Request, res: Response): void {
     settings,
     typeof confidence === "string" ? confidence : null,
   );
-  saveReview(scope, card.id, updated, quality);
+  saveReview(scope, card.id, updated, quality, readTzOffset(req));
 
   let implicitCreditCount = 0;
   if (quality >= 4 && (card.state === 2 || updated.state === 2)) {

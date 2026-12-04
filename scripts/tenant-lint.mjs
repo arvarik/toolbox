@@ -30,6 +30,7 @@ export const OWNED_TABLES = [
   "study_sessions",
   "user_learning_profile",
   "user_ai_settings",
+  "feynman_attempts",
   "rag_chunks",
 ];
 

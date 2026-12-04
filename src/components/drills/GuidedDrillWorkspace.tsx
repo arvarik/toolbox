@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
@@ -60,25 +60,29 @@ export default function GuidedDrillWorkspace({
   const [submitting, setSubmitting] = useState(false);
   const [generatingVariant, setGeneratingVariant] = useState(false);
   const [result, setResult] = useState<DrillSubmitResult | null>(null);
+  const activeDrillIdRef = useRef(drill.id);
 
   // Reset attempt state whenever drill changes
   useEffect(() => {
+    activeDrillIdRef.current = drill.id;
     setSubmission("");
     setHintsUsed(0);
     setViewedWorkedSolution(false);
     setShowPostGradeSolution(false);
     setSecondsLeft(READ_GATE_SECONDS);
+    setSubmitting(false);
     setResult(null);
   }, [drill.id]);
 
   // 20-second read countdown timer for Hint 1 unlock
+  const countdownActive = secondsLeft > 0;
   useEffect(() => {
-    if (secondsLeft <= 0) return;
+    if (!countdownActive) return;
     const timer = setInterval(() => {
       setSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(timer);
-  }, [secondsLeft, drill.id]);
+  }, [drill.id, countdownActive]);
 
   const nonWhitespaceChars = submission.replace(/\s+/g, "").length;
   const hint1Unlocked = nonWhitespaceChars >= MIN_ATTEMPT_CHARS || secondsLeft === 0;
@@ -111,14 +115,16 @@ export default function GuidedDrillWorkspace({
       return;
     }
 
+    const submitDrillId = drill.id;
     setSubmitting(true);
     try {
-      const graded = await drillsApi.submit(drill.id, {
+      const graded = await drillsApi.submit(submitDrillId, {
         submission: submission.trim(),
         hintsUsed,
         viewedWorkedSolution,
         model,
       });
+      if (activeDrillIdRef.current !== submitDrillId) return;
       setResult(graded);
       useAppStore.getState().bumpSrsVersion();
       if (graded.masteryEligible) {
@@ -126,12 +132,15 @@ export default function GuidedDrillWorkspace({
       }
       onAttemptRecorded?.(graded);
     } catch (err) {
+      if (activeDrillIdRef.current !== submitDrillId) return;
       addToast({
         type: "error",
         message: err instanceof Error ? err.message : "Failed to grade drill.",
       });
     } finally {
-      setSubmitting(false);
+      if (activeDrillIdRef.current === submitDrillId) {
+        setSubmitting(false);
+      }
     }
   };
 

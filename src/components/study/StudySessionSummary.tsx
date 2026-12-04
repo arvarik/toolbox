@@ -1,4 +1,5 @@
-import { Trophy, Clock, Brain, Target, ArrowLeft } from 'lucide-react'
+import { Clock, Brain, Target, ArrowLeft } from 'lucide-react'
+import { KitLogo } from '../ui'
 
 export interface StudySessionStats {
   totalCards: number
@@ -14,8 +15,7 @@ export interface StudySessionSummaryProps {
 }
 
 /**
- * StudySessionSummary — displayed after completing a study/review session.
- * Shows performance metrics: total cards, accuracy, time, and the rating distribution.
+ * Calm editorial sheet displayed after finishing a study or review session.
  */
 export default function StudySessionSummary({
   stats,
@@ -29,104 +29,85 @@ export default function StudySessionSummary({
   const minutes = Math.floor(totalTimeSec / 60)
   const seconds = totalTimeSec % 60
 
-  // Rating distribution
-  const ratingLabels: Record<number, string> = {
-    0: 'Again',
-    3: 'Hard',
-    4: 'Good',
-    5: 'Easy',
-  }
-  const ratingColors: Record<number, string> = {
-    0: 'var(--color-error)',
-    3: 'var(--color-warning)',
-    4: 'var(--color-success)',
-    5: 'var(--color-info)',
-  }
+  const ratingItems = [
+    { q: 0, label: 'Again', color: 'var(--color-bad)' },
+    { q: 3, label: 'Hard', color: 'var(--color-warn)' },
+    { q: 4, label: 'Good', color: 'var(--color-ok)' },
+    { q: 5, label: 'Easy', color: 'var(--color-brand)' },
+  ]
+  const countFor = (q: number) =>
+    q === 0 ? (ratings?.[0] || 0) + (ratings?.[1] || 0) : ratings?.[q] || 0
+  const maxRatingCount = Math.max(...ratingItems.map((r) => countFor(r.q)), 1)
 
   return (
-    <div className="session-summary" id="study-session-summary">
-      {/* Hero */}
-      <div className="session-summary-hero">
-        <div className="session-summary-trophy">
-          <Trophy size={32} style={{ color: 'var(--color-warning)' }} />
+    <div
+      className="notebook-sheet mx-auto max-w-xl rounded-2xl p-6 sm:p-8 border border-outline-variant bg-surface-container-low"
+      id="study-session-summary"
+    >
+      {/* Calm Header */}
+      <div className="text-center mb-6">
+        <div className="mx-auto mb-3 inline-flex h-12 w-12 items-center justify-center rounded-full border border-outline-variant bg-surface-container">
+          <KitLogo size={30} state="done" />
         </div>
-        <h2 style={{ fontSize: 'var(--text-xl)', fontWeight: 700, marginTop: 'var(--space-3)' }}>
-          Session Complete!
+        <h2 className="font-serif text-2xl font-normal text-on-surface">
+          Session complete
         </h2>
-        <p style={{ color: 'var(--color-text-secondary)', fontSize: 'var(--text-sm)' }}>
-          Great work! Here&apos;s how you did.
+        <p className="text-sm text-on-surface-variant mt-1">
+          FSRS-6 scheduled your next intervals across memory stability curves.
         </p>
       </div>
 
-      {/* Stats grid */}
-      <div className="session-stats-grid">
-        <div className="session-stat-card">
-          <div className="session-stat-icon" style={{ background: 'var(--color-accent-subtle)' }}>
-            <Brain size={18} style={{ color: 'var(--color-accent)' }} />
-          </div>
-          <div className="session-stat-value">{totalCards}</div>
-          <div className="session-stat-label">Cards Studied</div>
-        </div>
-
-        <div className="session-stat-card">
-          <div className="session-stat-icon" style={{ background: 'var(--color-success-subtle)' }}>
-            <Target size={18} style={{ color: 'var(--color-success)' }} />
-          </div>
-          <div className="session-stat-value">{accuracy}%</div>
-          <div className="session-stat-label">Accuracy</div>
-        </div>
-
-        <div className="session-stat-card">
-          <div className="session-stat-icon" style={{ background: 'var(--color-info-subtle)' }}>
-            <Clock size={18} style={{ color: 'var(--color-info)' }} />
-          </div>
-          <div className="session-stat-value">
-            {minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`}
-          </div>
-          <div className="session-stat-label">Total Time</div>
-        </div>
-
-        <div className="session-stat-card">
-          <div className="session-stat-icon" style={{ background: 'var(--color-warning-subtle)' }}>
-            <Clock size={18} style={{ color: 'var(--color-warning)' }} />
-          </div>
-          <div className="session-stat-value">{avgTimePerCard}s</div>
-          <div className="session-stat-label">Avg per Card</div>
-        </div>
+      {/* Tabular Stats */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+        {[
+          { icon: Brain, label: 'Cards', value: String(totalCards) },
+          { icon: Target, label: 'Accuracy', value: `${accuracy}%` },
+          {
+            icon: Clock,
+            label: 'Total Time',
+            value: minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`,
+          },
+          { icon: Clock, label: 'Avg / Card', value: `${avgTimePerCard}s` },
+        ].map((item) => {
+          const Icon = item.icon
+          return (
+            <div
+              key={item.label}
+              className="rounded-xl border border-outline-variant bg-surface-container-lowest p-3 text-center"
+            >
+              <div className="inline-flex items-center justify-center mb-1.5 text-on-surface-variant">
+                <Icon size={15} aria-hidden="true" />
+              </div>
+              <div className="font-mono text-lg font-semibold text-on-surface tabular-nums">
+                {item.value}
+              </div>
+              <div className="text-xs text-on-surface-variant">{item.label}</div>
+            </div>
+          )
+        })}
       </div>
 
-      {/* Rating distribution */}
+      {/* Rating Distribution */}
       {ratings && Object.keys(ratings).length > 0 && (
-        <div className="session-rating-dist">
-          <h3 style={{ fontSize: 'var(--text-sm)', fontWeight: 600, marginBottom: 'var(--space-3)' }}>
+        <div className="rounded-xl border border-outline-variant bg-surface-container-lowest p-4 mb-6">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant mb-3">
             Rating Distribution
           </h3>
-          <div style={{ display: 'flex', gap: 'var(--space-2)', alignItems: 'flex-end', height: 60 }}>
-            {[0, 3, 4, 5].map((q) => {
-              const count = q === 0 ? (ratings[0] || 0) + (ratings[1] || 0) : (ratings[q] || 0)
-              const maxCount = Math.max(
-                (ratings[0] || 0) + (ratings[1] || 0),
-                ratings[3] || 0,
-                ratings[4] || 0,
-                ratings[5] || 0,
-                1
-              )
-              const height = totalCards > 0 ? Math.max((count / maxCount) * 50, 4) : 4
+          <div className="flex gap-3 items-end h-16">
+            {ratingItems.map((item) => {
+              const count = countFor(item.q)
+              const height = totalCards > 0 ? Math.max((count / maxRatingCount) * 48, 4) : 4
               return (
-                <div key={q} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', flex: 1, gap: 4 }}>
-                  <span style={{ fontSize: '10px', color: 'var(--color-text-tertiary)' }}>{count}</span>
+                <div
+                  key={item.q}
+                  className="flex flex-col items-center flex-1 gap-1 tabular-nums"
+                >
+                  <span className="font-mono text-xs text-on-surface-variant">{count}</span>
                   <div
-                    style={{
-                      width: '100%',
-                      height,
-                      borderRadius: 'var(--radius-sm)',
-                      background: ratingColors[q] || 'var(--color-accent)',
-                      transition: 'height 0.3s ease',
-                    }}
+                    className="w-full rounded-sm transition-all"
+                    style={{ height, background: item.color }}
                   />
-                  <span style={{ fontSize: '10px', color: 'var(--color-text-secondary)' }}>
-                    {ratingLabels[q] || q}
-                  </span>
+                  <span className="text-xs text-on-surface-variant">{item.label}</span>
                 </div>
               )
             })}
@@ -135,12 +116,14 @@ export default function StudySessionSummary({
       )}
 
       {/* Actions */}
-      <div style={{ display: 'flex', gap: 'var(--space-3)', justifyContent: 'center', marginTop: 'var(--space-6)' }}>
-        <button className="btn btn-secondary" onClick={onBack}>
-          <ArrowLeft size={14} />
-          Back to Decks
-        </button>
-        <button className="btn btn-primary" onClick={onStudyAgain}>
+      <div className="flex flex-wrap gap-3 justify-center">
+        {onBack && (
+          <button type="button" className="btn btn-secondary min-h-[44px]" onClick={onBack}>
+            <ArrowLeft size={14} />
+            Back to Decks
+          </button>
+        )}
+        <button type="button" className="btn btn-primary min-h-[44px]" onClick={onStudyAgain}>
           <Brain size={14} />
           Study Again
         </button>

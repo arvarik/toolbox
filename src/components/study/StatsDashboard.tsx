@@ -1,5 +1,7 @@
 import { useMemo } from 'react'
-import { ArrowLeft, BarChart2, Calendar, ShieldAlert, Award } from 'lucide-react'
+import { ArrowLeft, BarChart2, Brain, ShieldAlert, Award } from 'lucide-react'
+import { computeFsrsRetrievabilityPct } from '../../../shared/srs/fsrsCore.ts'
+import { ForgettingCurve } from '../ui'
 import type { FlashcardItem } from './FlashcardView'
 
 export interface StatsDashboardDeck {
@@ -17,34 +19,34 @@ export default function StatsDashboard({ deck, onBack }: StatsDashboardProps) {
   const stats = useMemo(() => {
     const cards = deck.cards || []
     const total = cards.length
+    const nowMs = Date.now()
 
-    // 1. States counts
     const newCount = cards.filter((c) => (c.state || 0) === 0).length
     const learnCount = cards.filter((c) => c.state === 1 || c.state === 3).length
     const reviewCount = cards.filter((c) => c.state === 2).length
 
-    // 2. Mastery / Mature count (Anki definition: interval >= 21 days)
-    const matureCount = cards.filter((c) => c.state === 2 && (c.interval || 0) >= 21).length
+    // Mature under FSRS-6: stability >= 21 days (or legacy interval >= 21d)
+    const matureCount = cards.filter(
+      (c) =>
+        c.state === 2 &&
+        ((typeof c.stability === 'number' && c.stability >= 21) || (c.interval || 0) >= 21),
+    ).length
     const masteryPercentage = total > 0 ? Math.round((matureCount / total) * 100) : 0
 
-    // 3. Ease factor distribution
-    let easeSum = 0
-    let easeCount = 0
-    const easeBuckets = { low: 0, normal: 0, high: 0 }
+    let stabilitySum = 0
+    let stabilityCount = 0
+    let diffSum = 0
+    let diffCount = 0
+    let rSum = 0
+    let rCount = 0
+    let totalLapses = 0
 
-    cards.forEach((c) => {
-      if ((c.repetitions || 0) > 0) {
-        const ease = c.ease_factor || 2.5
-        easeSum += ease
-        easeCount++
-        if (ease < 2.0) easeBuckets.low++
-        else if (ease <= 2.5) easeBuckets.normal++
-        else easeBuckets.high++
-      }
-    })
-    const avgEase = easeCount > 0 ? (easeSum / easeCount).toFixed(2) : '2.50'
+    const memoryBuckets = {
+      fragile: 0,
+      consolidating: 0,
+      strong: 0,
+    }
 
-    // 4. Interval buckets
     const intervalBuckets = {
       new: newCount,
       learn: learnCount,
@@ -56,6 +58,33 @@ export default function StatsDashboard({ deck, onBack }: StatsDashboardProps) {
     }
 
     cards.forEach((c) => {
+      totalLapses += c.lapses || 0
+      const hasS = typeof c.stability === 'number' && c.stability > 0
+      const s = hasS ? c.stability! : c.state === 2 ? Math.max(0.5, c.interval || 1) : null
+      if (s !== null) {
+        stabilitySum += s
+        stabilityCount++
+      }
+      if (typeof c.difficulty === 'number' && c.difficulty > 0) {
+        diffSum += c.difficulty
+        diffCount++
+      }
+      const rPct = computeFsrsRetrievabilityPct(c, nowMs)
+      if (rPct !== null) {
+        rSum += rPct
+        rCount++
+      }
+
+      if ((c.state || 0) !== 0) {
+        if (c.state === 3 || (rPct !== null && rPct < 70) || ((c.lapses || 0) >= 2 && (s ?? 0) < 10)) {
+          memoryBuckets.fragile++
+        } else if ((s ?? 0) >= 21) {
+          memoryBuckets.strong++
+        } else {
+          memoryBuckets.consolidating++
+        }
+      }
+
       if (c.state === 2) {
         const iv = c.interval || 0
         if (iv <= 1) intervalBuckets.days_1++
@@ -66,6 +95,11 @@ export default function StatsDashboard({ deck, onBack }: StatsDashboardProps) {
       }
     })
 
+    const avgStabilityNum = stabilityCount > 0 ? stabilitySum / stabilityCount : 0
+    const avgStabilityLabel = stabilityCount > 0 ? `${avgStabilityNum.toFixed(1)}d` : '-'
+    const avgDifficultyLabel = diffCount > 0 ? `${(diffSum / diffCount).toFixed(1)}/10` : '-'
+    const avgRetrievabilityLabel = rCount > 0 ? `${Math.round(rSum / rCount)}%` : '-'
+
     return {
       total,
       newCount,
@@ -73,74 +107,76 @@ export default function StatsDashboard({ deck, onBack }: StatsDashboardProps) {
       reviewCount,
       matureCount,
       masteryPercentage,
-      avgEase,
-      easeBuckets,
+      avgStabilityNum,
+      avgStabilityLabel,
+      avgDifficultyLabel,
+      avgRetrievabilityLabel,
+      totalLapses,
+      memoryBuckets,
       intervalBuckets,
     }
   }, [deck.cards])
 
   const maxIntervalCount = Math.max(...Object.values(stats.intervalBuckets), 1)
-  const maxEaseCount = Math.max(stats.easeBuckets.low, stats.easeBuckets.normal, stats.easeBuckets.high, 1)
+  const maxMemoryCount = Math.max(
+    stats.memoryBuckets.fragile,
+    stats.memoryBuckets.consolidating,
+    stats.memoryBuckets.strong,
+    1,
+  )
 
   return (
-    <div style={{ padding: 'var(--space-6) var(--space-8)' }} id="stats-dashboard">
+    <div className="p-4 sm:p-6 md:px-8" id="stats-dashboard">
       {/* Header */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: 'var(--space-6)',
-      }}>
-        <button className="btn btn-ghost btn-sm" onClick={onBack}>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <button type="button" className="btn btn-ghost btn-sm min-h-[44px]" onClick={onBack}>
           <ArrowLeft size={14} />
           {deck.name}
         </button>
-        <h2 style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>Deck Statistics</h2>
-        <div style={{ width: 80 }} />
+        <h2 className="font-serif text-lg font-normal text-on-surface">Deck Statistics</h2>
+        <div className="hidden sm:block w-20" />
       </div>
 
       {/* Summary Cards Grid */}
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-        gap: 'var(--space-4)',
-        marginBottom: 'var(--space-8)',
-      }}>
-        <div className="card" style={{ padding: 'var(--space-4)', display: 'flex', gap: 'var(--space-3)', alignItems: 'center' }}>
-          <div style={{ background: 'var(--color-info-subtle)', color: 'var(--color-info)', padding: 'var(--space-2)', borderRadius: 'var(--radius-md)' }}>
+      <div
+        className="grid gap-4 mb-8"
+        style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))' }}
+      >
+        <div className="card p-4 flex gap-3 items-center">
+          <div className="p-2 rounded-md bg-surface-container-high text-on-surface-variant border border-outline-variant">
             <BarChart2 size={20} />
           </div>
           <div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)' }}>Total Cards</div>
-            <div style={{ fontSize: 'var(--text-xl)', fontWeight: 700 }}>{stats.total}</div>
+            <div className="text-xs text-on-surface-variant">Total Cards</div>
+            <div className="font-mono text-xl font-semibold tabular-nums text-on-surface">{stats.total}</div>
           </div>
         </div>
 
-        <div className="card" style={{ padding: 'var(--space-4)', display: 'flex', gap: 'var(--space-3)', alignItems: 'center' }}>
-          <div style={{ background: 'var(--color-success-subtle)', color: 'var(--color-success)', padding: 'var(--space-2)', borderRadius: 'var(--radius-md)' }}>
+        <div className="card p-4 flex gap-3 items-center">
+          <div className="p-2 rounded-md bg-surface-container-high border border-outline-variant" style={{ color: 'var(--color-ok)' }}>
             <Award size={20} />
           </div>
           <div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)' }}>Mature Cards (iv &ge; 21d)</div>
-            <div style={{ fontSize: 'var(--text-xl)', fontWeight: 700 }}>
+            <div className="text-xs text-on-surface-variant">Mature Cards (S ≥ 21d)</div>
+            <div className="font-mono text-xl font-semibold tabular-nums text-on-surface">
               {stats.matureCount}{' '}
-              <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--color-text-tertiary)' }}>
+              <span className="text-xs font-normal text-on-surface-variant">
                 ({stats.masteryPercentage}%)
               </span>
             </div>
           </div>
         </div>
 
-        <div className="card" style={{ padding: 'var(--space-4)', display: 'flex', gap: 'var(--space-3)', alignItems: 'center' }}>
-          <div style={{ background: 'var(--color-warning-subtle)', color: 'var(--color-warning)', padding: 'var(--space-2)', borderRadius: 'var(--radius-md)' }}>
-            <Calendar size={20} />
+        <div className="card p-4 flex gap-3 items-center">
+          <div className="p-2 rounded-md bg-surface-container-high text-[var(--color-brand)] border border-outline-variant">
+            <Brain size={20} />
           </div>
           <div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)' }}>Average Ease Factor</div>
-            <div style={{ fontSize: 'var(--text-xl)', fontWeight: 700 }}>
-              {stats.avgEase}{' '}
-              <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--color-text-tertiary)' }}>
-                ({stats.easeBuckets.low > 0 ? `${stats.easeBuckets.low} low` : 'healthy'})
+            <div className="text-xs text-on-surface-variant">Avg FSRS-6 Stability · R</div>
+            <div className="font-mono text-xl font-semibold tabular-nums text-on-surface">
+              {stats.avgStabilityLabel}{' '}
+              <span className="text-xs font-normal text-on-surface-variant">
+                · R {stats.avgRetrievabilityLabel} · D {stats.avgDifficultyLabel}
               </span>
             </div>
           </div>
@@ -148,46 +184,61 @@ export default function StatsDashboard({ deck, onBack }: StatsDashboardProps) {
       </div>
 
       {/* Card Types Stacked Progress Bar */}
-      <div className="card" style={{ padding: 'var(--space-5)', marginBottom: 'var(--space-6)' }}>
-        <h3 style={{ fontSize: 'var(--text-sm)', fontWeight: 600, marginBottom: 'var(--space-4)' }}>Card State Breakdown</h3>
-        <div style={{ height: 16, borderRadius: 'var(--radius-full)', overflow: 'hidden', display: 'flex', background: 'var(--color-surface-border)' }}>
+      <div className="card p-5 mb-6">
+        <h3 className="text-sm font-semibold text-on-surface mb-4">Card State Breakdown</h3>
+        <div className="h-4 rounded-full overflow-hidden flex bg-surface-container-high">
           {stats.newCount > 0 && (
-            <div style={{ width: `${(stats.newCount / stats.total) * 100}%`, background: 'var(--color-info)', height: '100%' }} title={`New: ${stats.newCount}`} />
+            <div
+              style={{ width: `${(stats.newCount / stats.total) * 100}%`, background: 'var(--color-ink-faint)' }}
+              className="h-full"
+              title={`New: ${stats.newCount}`}
+            />
           )}
           {stats.learnCount > 0 && (
-            <div style={{ width: `${(stats.learnCount / stats.total) * 100}%`, background: 'var(--color-warning)', height: '100%' }} title={`Learning: ${stats.learnCount}`} />
+            <div
+              style={{ width: `${(stats.learnCount / stats.total) * 100}%`, background: 'var(--color-warn)' }}
+              className="h-full"
+              title={`Learning: ${stats.learnCount}`}
+            />
           )}
           {stats.reviewCount > 0 && (
-            <div style={{ width: `${(stats.reviewCount / stats.total) * 100}%`, background: 'var(--color-success)', height: '100%' }} title={`Review: ${stats.reviewCount}`} />
+            <div
+              style={{ width: `${(stats.reviewCount / stats.total) * 100}%`, background: 'var(--color-ok)' }}
+              className="h-full"
+              title={`Review: ${stats.reviewCount}`}
+            />
           )}
         </div>
-        <div style={{ display: 'flex', gap: 'var(--space-5)', marginTop: 'var(--space-4)', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)' }}>
-            <div style={{ width: 10, height: 10, borderRadius: 2, background: 'var(--color-info)' }} />
-            <span style={{ color: 'var(--color-text-secondary)' }}>
-              New: <strong>{stats.newCount}</strong> ({(stats.total > 0 ? (stats.newCount / stats.total) * 100 : 0).toFixed(0)}%)
+        <div className="flex gap-5 mt-4 flex-wrap text-xs text-on-surface-variant tabular-nums">
+          <div className="flex items-center gap-1.5">
+            <div className="w-2.5 h-2.5 rounded-sm" style={{ background: 'var(--color-ink-faint)' }} />
+            <span>
+              New: <strong className="text-on-surface">{stats.newCount}</strong> ({(stats.total > 0 ? (stats.newCount / stats.total) * 100 : 0).toFixed(0)}%)
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)' }}>
-            <div style={{ width: 10, height: 10, borderRadius: 2, background: 'var(--color-warning)' }} />
-            <span style={{ color: 'var(--color-text-secondary)' }}>
-              Learning: <strong>{stats.learnCount}</strong> ({(stats.total > 0 ? (stats.learnCount / stats.total) * 100 : 0).toFixed(0)}%)
+          <div className="flex items-center gap-1.5">
+            <div className="w-2.5 h-2.5 rounded-sm" style={{ background: 'var(--color-warn)' }} />
+            <span>
+              Learning: <strong className="text-on-surface">{stats.learnCount}</strong> ({(stats.total > 0 ? (stats.learnCount / stats.total) * 100 : 0).toFixed(0)}%)
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)' }}>
-            <div style={{ width: 10, height: 10, borderRadius: 2, background: 'var(--color-success)' }} />
-            <span style={{ color: 'var(--color-text-secondary)' }}>
-              Review / Graduated: <strong>{stats.reviewCount}</strong> ({(stats.total > 0 ? (stats.reviewCount / stats.total) * 100 : 0).toFixed(0)}%)
+          <div className="flex items-center gap-1.5">
+            <div className="w-2.5 h-2.5 rounded-sm" style={{ background: 'var(--color-ok)' }} />
+            <span>
+              Review: <strong className="text-on-surface">{stats.reviewCount}</strong> ({(stats.total > 0 ? (stats.reviewCount / stats.total) * 100 : 0).toFixed(0)}%)
             </span>
           </div>
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 'var(--space-6)' }}>
+      <div
+        className="grid gap-6"
+        style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))' }}
+      >
         {/* Interval Distribution Chart */}
-        <div className="card" style={{ padding: 'var(--space-5)' }}>
-          <h3 style={{ fontSize: 'var(--text-sm)', fontWeight: 600, marginBottom: 'var(--space-5)' }}>Interval Distribution</h3>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
+        <div className="card p-5">
+          <h3 className="text-sm font-semibold text-on-surface mb-5">Interval Distribution</h3>
+          <div className="flex flex-col gap-3">
             {[
               { label: 'New', count: stats.intervalBuckets.new, color: 'var(--color-ink-faint)' },
               { label: 'Learn', count: stats.intervalBuckets.learn, color: 'var(--color-warn)' },
@@ -199,57 +250,58 @@ export default function StatsDashboard({ deck, onBack }: StatsDashboardProps) {
             ].map((b) => {
               const pct = stats.total > 0 ? (b.count / maxIntervalCount) * 100 : 0
               return (
-                <div key={b.label} style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
-                  <div style={{ width: 80, fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', textAlign: 'right' }}>{b.label}</div>
-                  <div style={{ flex: 1, height: 12, background: 'var(--color-surface-border)', borderRadius: 6, overflow: 'hidden' }}>
-                    <div style={{ width: `${pct}%`, height: '100%', background: b.color, borderRadius: 6, transition: 'width 0.5s ease' }} />
+                <div key={b.label} className="flex items-center gap-3 tabular-nums">
+                  <div className="w-20 text-xs text-on-surface-variant text-right">{b.label}</div>
+                  <div className="flex-1 h-3 bg-surface-container-high rounded-full overflow-hidden">
+                    <div style={{ width: `${pct}%`, background: b.color }} className="h-full rounded-full transition-all" />
                   </div>
-                  <div style={{ width: 30, fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--color-text-primary)' }}>{b.count}</div>
+                  <div className="w-8 font-mono text-xs font-semibold text-on-surface">{b.count}</div>
                 </div>
               )
             })}
           </div>
         </div>
 
-        {/* Ease Factor Breakdown */}
-        <div className="card" style={{ padding: 'var(--space-5)' }}>
-          <h3 style={{ fontSize: 'var(--text-sm)', fontWeight: 600, marginBottom: 'var(--space-5)' }}>Ease Factor Difficulty</h3>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-            {[
-              { label: 'Low Ease (< 2.0)', count: stats.easeBuckets.low, color: 'var(--color-error)' },
-              { label: 'Normal Ease (2.0-2.5)', count: stats.easeBuckets.normal, color: 'var(--color-warning)' },
-              { label: 'High Ease (> 2.5)', count: stats.easeBuckets.high, color: 'var(--color-success)' },
-            ].map((b) => {
-              const pct = stats.total > 0 ? (b.count / maxEaseCount) * 100 : 0
-              return (
-                <div key={b.label} style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
-                  <div style={{ width: 130, fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', textAlign: 'right' }}>
-                    <div>{b.label}</div>
+        {/* FSRS-6 Memory Health & Forgetting Curve */}
+        <div className="card p-5 flex flex-col gap-5">
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h3 className="text-sm font-semibold text-on-surface">FSRS-6 Memory Stability</h3>
+              <span className="font-mono text-xs text-on-surface-variant tabular-nums">
+                {stats.totalLapses} lapses
+              </span>
+            </div>
+            <div className="flex flex-col gap-3">
+              {[
+                { label: 'Fragile (R < 70%)', count: stats.memoryBuckets.fragile, color: 'var(--color-bad)' },
+                { label: 'Building (S < 21d)', count: stats.memoryBuckets.consolidating, color: 'var(--color-warn)' },
+                { label: 'Mastered (S ≥ 21d)', count: stats.memoryBuckets.strong, color: 'var(--color-ok)' },
+              ].map((b) => {
+                const pct = stats.total > 0 ? (b.count / maxMemoryCount) * 100 : 0
+                return (
+                  <div key={b.label} className="flex items-center gap-3 tabular-nums">
+                    <div className="w-32 text-xs text-on-surface-variant text-right">{b.label}</div>
+                    <div className="flex-1 h-3 bg-surface-container-high rounded-full overflow-hidden">
+                      <div style={{ width: `${pct}%`, background: b.color }} className="h-full rounded-full transition-all" />
+                    </div>
+                    <div className="w-8 font-mono text-xs font-semibold text-on-surface">{b.count}</div>
                   </div>
-                  <div style={{ flex: 1, height: 12, background: 'var(--color-surface-border)', borderRadius: 6, overflow: 'hidden' }}>
-                    <div style={{ width: `${pct}%`, height: '100%', background: b.color, borderRadius: 6, transition: 'width 0.5s ease' }} />
-                  </div>
-                  <div style={{ width: 30, fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--color-text-primary)' }}>{b.count}</div>
-                </div>
-              )
-            })}
+                )
+              })}
+            </div>
           </div>
-          {stats.easeBuckets.low > 0 && (
-            <div style={{
-              marginTop: 'var(--space-6)',
-              display: 'flex',
-              gap: 'var(--space-3)',
-              padding: 'var(--space-3)',
-              background: 'rgba(239, 68, 68, 0.08)',
-              borderRadius: 'var(--radius-md)',
-              border: '1px solid rgba(239, 68, 68, 0.2)',
-              fontSize: 'var(--text-xs)',
-              color: 'var(--color-error)',
-            }}>
-              <ShieldAlert size={16} style={{ flexShrink: 0 }} />
+
+          {stats.avgStabilityNum > 0 && (
+            <div className="border-t border-outline-variant pt-4">
+              <ForgettingCurve stabilityDays={Math.max(1, stats.avgStabilityNum)} horizonDays={60} />
+            </div>
+          )}
+
+          {stats.memoryBuckets.fragile > 0 && (
+            <div className="flex gap-3 p-3 rounded-lg bg-surface-container-low border border-outline-variant text-xs text-on-surface-variant">
+              <ShieldAlert size={16} className="shrink-0" style={{ color: 'var(--color-bad)' }} />
               <div>
-                <strong>Ease Factor Warning:</strong> You have {stats.easeBuckets.low} card(s) caught in &ldquo;ease hell&rdquo; (ease &lt; 2.0).{' '}
-                Consider rewriting their contents to be simpler or break them down into smaller concepts.
+                <strong className="text-on-surface">Fragile recall:</strong> {stats.memoryBuckets.fragile} card(s) dropped below 70% retrievability or need relearning. Review soon to rebuild stability.
               </div>
             </div>
           )}

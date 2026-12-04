@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import {
   AlertTriangle,
@@ -59,6 +59,7 @@ interface GraphNodeEntry {
     mastered: number;
   };
   locked: boolean;
+  unsatisfiedPrereqs?: string[];
 }
 
 interface GraphPayload {
@@ -136,6 +137,7 @@ export default function KitPathPage() {
   const [startingSessionId, setStartingSessionId] = useState<string | null>(
     null,
   );
+  const prevSlugRef = useRef<string | undefined>(slug);
 
   const loadPathData = useCallback(async () => {
     try {
@@ -161,7 +163,15 @@ export default function KitPathPage() {
   }, [addToast]);
 
   useEffect(() => {
-    setLoading(true);
+    const slugChanged = prevSlugRef.current !== slug;
+    if (slugChanged) {
+      prevSlugRef.current = slug;
+      setActiveTrackId("");
+      setChallengeNode(null);
+      setStudySession(null);
+      setGraphData(null);
+      setLoading(true);
+    }
     void loadPathData();
   }, [loadPathData, slug, srsVersion]);
 
@@ -287,10 +297,19 @@ export default function KitPathPage() {
           title: `${res.nodeName || node.name} · Flashcards`,
         });
       } else {
-        navigate(`${prefix}/study`);
+        addToast({
+          type: "info",
+          message: `No due or unlocked flashcards for ${node.name} yet.`,
+        });
       }
-    } catch {
-      navigate(`${prefix}/study`);
+    } catch (err) {
+      addToast({
+        type: "error",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Failed to load flashcards for this concept.",
+      });
     } finally {
       setStartingSessionId(null);
     }
@@ -418,11 +437,14 @@ export default function KitPathPage() {
             </span>
             {prereqIds.map((pid) => {
               const pNode = nodesById.get(pid);
-              const pSatisfied =
-                pNode &&
-                (pNode.health === "mastered" ||
-                  pNode.strength >= 0.6 ||
-                  !node.locked);
+              const pSatisfied = node.unsatisfiedPrereqs
+                ? !node.unsatisfiedPrereqs.includes(pid)
+                : Boolean(
+                    pNode &&
+                      (pNode.health === "mastered" ||
+                        pNode.strength >= 0.6 ||
+                        !node.locked),
+                  );
               return (
                 <span
                   key={pid}
@@ -586,7 +608,13 @@ export default function KitPathPage() {
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Link
-              to={dueCardsTotal > 0 ? "/review" : `${prefix}/study`}
+              to={
+                dueCardsTotal > 0
+                  ? kit?.slug
+                    ? `/review?kit=${encodeURIComponent(kit.slug)}`
+                    : "/review"
+                  : `${prefix}/study`
+              }
               data-testid="kit-due-cards-btn"
               className="btn btn-primary btn-sm tabular-nums"
             >

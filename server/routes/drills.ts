@@ -26,7 +26,11 @@ import {
   enforceAntiSycophancy,
   type EvaluationResultLlm,
 } from "../srs/antiSycophancy.ts";
-import { easeFromDifficulty } from "../srs/scheduler.ts";
+import {
+  easeFromDifficulty,
+  parseTzOffsetMinutes,
+  resolveLocalDateString,
+} from "../srs/scheduler.ts";
 import { applyImplicitPrerequisiteCredit } from "../graph/encompassing.ts";
 import { planNodeFailureRemediation } from "../graph/remediation.ts";
 import { markRagDirty, upsertRagChunk } from "../search/hybridSearch.ts";
@@ -368,8 +372,10 @@ function recordDrillAttempt(
   drillId: string,
   submission: string,
   evaluation: { score: number },
+  tzOffsetMinutes?: number | null,
 ): string {
   const attemptId = randomUUID();
+  const localDate = resolveLocalDateString(tzOffsetMinutes);
   db.prepare(
     `INSERT INTO drill_attempts (id, ownerId, drill_id, submission, score, feedback_json)
      VALUES (?, ?, ?, ?, ?, ?)`,
@@ -383,9 +389,9 @@ function recordDrillAttempt(
   );
   db.prepare(
     `INSERT INTO study_sessions (ownerId, date, count)
-     VALUES (?, date('now', 'localtime'), 1)
+     VALUES (?, ?, 1)
      ON CONFLICT(ownerId, date) DO UPDATE SET count = count + 1`,
-  ).run(scope.ownerId);
+  ).run(scope.ownerId, localDate);
   return attemptId;
 }
 
@@ -559,11 +565,17 @@ router.post(
       viewedWorkedSolution: false,
     });
 
+    const tzOffsetMinutes = parseTzOffsetMinutes(
+      req.header("x-timezone-offset") ??
+        req.query?.tzOffset ??
+        (req.body as Record<string, unknown> | undefined)?.tzOffset,
+    );
     const attemptId = recordDrillAttempt(
       scope,
       drillRow.id,
       cleanSubmission,
       evaluation,
+      tzOffsetMinutes,
     );
 
     let committedSectionId: string | null = null;
@@ -808,11 +820,17 @@ router.post(
       viewedWorkedSolution: Boolean(viewedWorkedSolution),
     });
 
+    const tzOffsetMinutes = parseTzOffsetMinutes(
+      req.header("x-timezone-offset") ??
+        req.query?.tzOffset ??
+        (req.body as Record<string, unknown> | undefined)?.tzOffset,
+    );
     const attemptId = recordDrillAttempt(
       scope,
       drillRow.id,
       cleanSubmission,
       evaluation,
+      tzOffsetMinutes,
     );
 
     let implicitCredit = {
