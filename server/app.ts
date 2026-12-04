@@ -58,7 +58,7 @@ import calculatorRoutes from "./routes/calculator.ts";
 import { seedApiKeysFromEnv } from "./providers/index.ts";
 import { mountPedagogyRoutes } from "./srs/pedagogyRoutesMount.ts";
 import { mountCompilerRoutes } from "./compiler/compilerRoutesMount.ts";
-import { recoverOrphanedRunningJobs } from "./compiler/seedHydrator.ts";
+import { recoverOrphanedRunningJobs, SEED_KIT_JOB_KIND } from "./compiler/seedHydrator.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -80,6 +80,7 @@ const aiCostLimiters = createCostRateLimiters([
   /^\/api\/compiler\/kits\/[^/]+\/expand$/,
   /^\/api\/config\/(?:test-key|refresh-models)$/,
   /^\/api\/endpoints\/(?:test|[^/]+\/refresh-models)$/,
+  /^\/api\/ai-settings\/(?:test-key|endpoints\/test)$/,
   /^\/api\/drills\/(?:generate|challenge\/[^/]+|[^/]+\/submit)$/,
   /^\/api\/boards\/[^/]+\/critique$/,
   /^\/api\/calculator\/audit$/,
@@ -178,7 +179,7 @@ export function createApp(): Express {
     !isBackgroundJobsDisabled()
   ) {
     startupOrphansRecovered = true;
-    recoverOrphanedRunningJobs(db);
+    recoverOrphanedRunningJobs(db, { excludeKinds: [SEED_KIT_JOB_KIND] });
   }
   mountCompilerRoutes(app, authed);
 

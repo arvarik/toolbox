@@ -1,8 +1,11 @@
 import { Router } from "express";
 import db from "../db.ts";
+import { getUserAiSettingsView } from "../platform/ai/aiSettingsService.ts";
 import { adminRefusal, requireAdmin } from "../platform/auth/authMiddleware.ts";
 import { openCredential, sealCredential } from "../platform/crypto/secretBox.ts";
 import { ValidationError } from "../platform/net/errors.ts";
+import { scopeOf } from "../platform/tenancy/scope.ts";
+import { listCustomEndpoints } from "../providers/catalog.ts";
 import {
   getAvailableModels,
   getApiKeyStatus,
@@ -24,12 +27,20 @@ const UPSERT_CONFIG_SQL = `INSERT INTO config (key, value, updated_at)
   ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`;
 
 router.get("/", (req, res) => {
+  const scope = scopeOf(req);
   const isAdmin = adminRefusal(req) === null;
   const keyStatus = getApiKeyStatus();
+  const userAi = getUserAiSettingsView(scope);
+  const effectiveApiKeyConfigured =
+    Object.values(keyStatus).some(Boolean) ||
+    listCustomEndpoints().length > 0 ||
+    userAi.customEndpoints.length > 0 ||
+    Object.values(userAi.providerKeysConfigured).some(Boolean);
+
   if (!isAdmin) {
     res.json({
       api_keys_configured: keyStatus,
-      api_key_configured: Object.values(keyStatus).some(Boolean),
+      api_key_configured: effectiveApiKeyConfigured,
     });
     return;
   }
@@ -45,7 +56,7 @@ router.get("/", (req, res) => {
       : row.value;
   }
   config.api_keys_configured = keyStatus;
-  config.api_key_configured = Object.values(keyStatus).some(Boolean);
+  config.api_key_configured = effectiveApiKeyConfigured;
   res.json(config);
 });
 
@@ -136,20 +147,22 @@ router.post("/test-key", requireAdmin, async (req, res) => {
   },
 );
 
-router.get("/available-models", (_req, res) => {
+router.get("/available-models", (req, res) => {
+  const scope = scopeOf(req);
   res.json({
     providers: getProviderDefinitions(),
-    groups: getAvailableModels(),
+    groups: getAvailableModels(scope),
   });
 });
 
-router.post("/refresh-models", requireAdmin, async (_req, res) => {
+router.post("/refresh-models", requireAdmin, async (req, res) => {
+    const scope = scopeOf(req);
     const { refreshed, errors } = await refreshAllCatalogs();
     res.json({
       refreshed,
       errors,
       providers: getProviderDefinitions(),
-      groups: getAvailableModels(),
+      groups: getAvailableModels(scope),
     });
   },
 );

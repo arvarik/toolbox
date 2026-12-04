@@ -1,5 +1,7 @@
 import db from "../db.ts";
+import { getUserAiSettingsView } from "../platform/ai/aiSettingsService.ts";
 import { openCredential, sealCredential } from "../platform/crypto/secretBox.ts";
+import type { Scope } from "../platform/tenancy/scope.ts";
 import {
   PROVIDER_DEFS,
   fetchEndpointModels,
@@ -133,22 +135,26 @@ interface ProviderModels {
   models: Array<Record<string, unknown>>;
 }
 
-export function getAvailableModels(): ProviderModels[] {
+export function getAvailableModels(scope?: Scope): ProviderModels[] {
   const result: ProviderModels[] = [];
+  const userAi = scope ? getUserAiSettingsView(scope) : null;
 
   for (const def of PROVIDER_DEFS) {
-    const apiKey = getApiKeyForProvider(def.id);
-    if (!apiKey) continue;
+    const hasInstanceKey = Boolean(getApiKeyForProvider(def.id));
+    const hasByokKey = Boolean(userAi?.providerKeysConfigured[def.id]);
+    if (!hasInstanceKey && !hasByokKey) continue;
 
     const cached = loadCatalog(def.id);
     const models = cached?.models?.length ? cached.models : def.models;
+    const displayName =
+      !hasInstanceKey && hasByokKey ? `${def.name} (Personal)` : def.name;
 
     result.push({
-      provider: { id: def.id, name: def.name, color: def.color },
+      provider: { id: def.id, name: displayName, color: def.color },
       models: models.map((m) => ({
         ...m,
         providerId: def.id,
-        providerName: def.name,
+        providerName: displayName,
       })),
     });
   }
@@ -166,6 +172,27 @@ export function getAvailableModels(): ProviderModels[] {
         ...m,
         providerId: `custom:${endpoint.id}`,
         providerName: endpoint.name,
+      })),
+    });
+  }
+
+  for (const ep of userAi?.customEndpoints ?? []) {
+    const providerId = `custom:${ep.id}`;
+    const providerName = `${ep.name} (Personal)`;
+    result.push({
+      provider: {
+        id: providerId,
+        name: providerName,
+        color: CUSTOM_ENDPOINT_COLOR,
+        isCustom: true,
+      },
+      models: ep.models.map((m) => ({
+        id: m.id,
+        name: m.name,
+        description: `Served by ${ep.name}`,
+        family: null,
+        providerId,
+        providerName,
       })),
     });
   }

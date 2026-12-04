@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { KitSkeletonV1 } from '../../shared/kits/kitSkeleton'
+import { ImportKitModal } from '../components/kits/KitModals'
 import Layout from '../components/layout/Layout'
 import GuidePage from '../pages/GuidePage'
 import LibraryHomePage from '../pages/LibraryHomePage'
@@ -40,6 +41,8 @@ const compilerMocks = vi.hoisted(() => ({
 const apiMocks = vi.hoisted(() => ({
   kitsList: vi.fn(),
   kitsGet: vi.fn(),
+  importBackupZip: vi.fn(),
+  importKitJson: vi.fn(),
 }))
 
 vi.mock('../utils/compilerApi', () => ({
@@ -72,6 +75,8 @@ vi.mock('../utils/api', async (importOriginal) => {
       ...actual.kitsApi,
       list: (...args: unknown[]) => apiMocks.kitsList(...args),
       get: (...args: unknown[]) => apiMocks.kitsGet(...args),
+      importBackupZip: (...args: unknown[]) => apiMocks.importBackupZip(...args),
+      importKitJson: (...args: unknown[]) => apiMocks.importKitJson(...args),
       touch: vi.fn(() => Promise.resolve({ ok: true })),
       getArchivedNotes: vi.fn(() =>
         Promise.resolve({
@@ -279,5 +284,60 @@ describe('Multi-Kit Workspace, Archived Notes & New Kit Studio (/new)', () => {
     fireEvent.click(screen.getByTestId('studio-commit-btn'))
     expect(await screen.findByTestId('dest-guide-view')).toBeInTheDocument()
     expect(useKitStore.getState().activeKitSlug).toBe('raft-storage-engines')
+  })
+
+  it('ImportKitModal hides "Update Curriculum Preserving My Progress" on .zip 409 conflict while showing it on .json conflict', async () => {
+    const conflictError = Object.assign(new Error('Slug conflict'), {
+      status: 409,
+      code: 'KIT_SLUG_CONFLICT',
+      details: { slug: 'system-design' },
+    })
+    apiMocks.importBackupZip.mockReset().mockRejectedValueOnce(conflictError)
+    apiMocks.importKitJson.mockReset().mockRejectedValueOnce(conflictError)
+
+    const onClose = vi.fn()
+    const { container, rerender } = render(
+      <ImportKitModal open onClose={onClose} />,
+    )
+
+    const getFileInput = () =>
+      container.querySelector('input[type="file"]') as HTMLInputElement
+
+    const zipFile = new File([new Uint8Array([80, 75, 3, 4])], 'system-design.toolbox-backup.zip', {
+      type: 'application/zip',
+    })
+    await act(async () => {
+      fireEvent.change(getFileInput(), { target: { files: [zipFile] } })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+
+    expect(await screen.findByText('Resolve Kit Conflict')).toBeInTheDocument()
+    expect(screen.queryByText('Update Curriculum Preserving My Progress')).not.toBeInTheDocument()
+    expect(screen.getByText('Import as Separate Copy')).toBeInTheDocument()
+    expect(screen.getByText('Replace Existing Kit')).toBeInTheDocument()
+
+    // Reopen fresh modal with a .json skeleton file -> all 3 options appear including Update
+    rerender(<ImportKitModal open={false} onClose={onClose} />)
+    rerender(<ImportKitModal open onClose={onClose} />)
+
+    const jsonText = JSON.stringify({ identity: { slug: 'system-design' } })
+    const jsonFile = new File([jsonText], 'system-design.toolbox-kit.json', {
+      type: 'application/json',
+    })
+    if (typeof jsonFile.text !== 'function') {
+      Object.defineProperty(jsonFile, 'text', { value: async () => jsonText })
+    }
+    await act(async () => {
+      fireEvent.change(getFileInput(), { target: { files: [jsonFile] } })
+    })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Import' })).not.toBeDisabled(),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+
+    expect(await screen.findByText('Resolve Kit Conflict')).toBeInTheDocument()
+    expect(screen.getByText('Update Curriculum Preserving My Progress')).toBeInTheDocument()
+    expect(screen.getByText('Import as Separate Copy')).toBeInTheDocument()
+    expect(screen.getByText('Replace Existing Kit')).toBeInTheDocument()
   })
 })

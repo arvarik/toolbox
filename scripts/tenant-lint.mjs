@@ -35,10 +35,6 @@ export const OWNED_TABLES = [
 
 /** Virtual tables partitioned by owner (`ownerTok` or `ownerId`). */
 export const VIRTUAL_TABLES = [
-  "flashcards_fts",
-  "guide_content_fts",
-  "kit_source_chunks_fts",
-  "episodic_memory_fts",
   "rag_chunks_fts",
   "rag_chunks_vec",
 ];

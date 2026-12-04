@@ -3,6 +3,7 @@ import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Express } from "express";
 import { createApp } from "../app.ts";
+import db from "../db.ts";
 import { MCP_TOOLS } from "../../shared/mcpTools.ts";
 import {
   __resetMcpRateLimit,
@@ -10,7 +11,7 @@ import {
   wrapUntrusted,
 } from "../platform/mcp/mcpPrimitives.ts";
 import { __resetAuthRateLimits } from "../platform/routes/authRoutes.ts";
-import { setupTwoTenants, withEnv } from "./testHelpers.ts";
+import { makeKitSkeleton, setupTwoTenants, withEnv } from "./testHelpers.ts";
 
 interface JsonRpcEnvelope {
   jsonrpc: string;
@@ -129,7 +130,7 @@ describe("Stateless Toolbox MCP Server (/api/mcp)", () => {
     );
 
     // 3. Upgrade instance to multi-user mode: Alice (admin) + Bob (member)
-    const { aliceAgent, bobAgent } = await setupTwoTenants(app, "mcp");
+    const { aliceAgent, bobAgent, aliceId, aliceScope } = await setupTwoTenants(app, "mcp");
     await aliceAgent.get("/api/decks").expect(200);
 
     const mint = async (agent: ReturnType<typeof request.agent>, name: string, readOnly: boolean) =>
@@ -453,5 +454,149 @@ describe("Stateless Toolbox MCP Server (/api/mcp)", () => {
     });
     expect(bobCrossTenantReview.isError).toBe(true);
     expect(JSON.stringify(bobCrossTenantReview.rpc.result)).toContain("NOT_FOUND");
+
+    // 11. PR 1 MCP fixes: list_kits seeding + shortName fencing, create_flashcards topic/section validation & 0-based position & markRagDirty,
+    //     review_card Hard (rating 2 / quality 3) remediation resolution vs Again (rating 1) & graph hook isolation, commit_guide_note canonical title
+    const { getCurrentRagDirtySeq } = await import("../kits/kitsSchema.ts");
+    const { syncDomainSourcesToRag } = await import("../search/hybridSearch.ts");
+    const { commitCompiledKit } = await import("../compiler/seedHydrator.ts");
+
+    const seedingKit = await commitCompiledKit(db, aliceScope, {
+      skeleton: makeKitSkeleton((s) => {
+        s.identity.slug = "mcp-seeding-kit";
+        s.identity.name = "MCP Seeding Kit";
+        s.pillars[0]!.shortName = "Seeding Short";
+      }),
+      runSeederInBackground: false,
+    });
+
+    const seedingList = await callTool<{ kits: Array<{ slug: string; status: string }> }>(
+      app,
+      aliceRwToken,
+      "list_kits",
+      { status: "seeding" },
+    );
+    expect(seedingList.data.kits.map((k) => k.slug)).toContain("mcp-seeding-kit");
+
+    const seedingPath = await callTool<{
+      pillars: Array<{ id: string; shortName: string }>;
+    }>(app, aliceRwToken, "get_kit_path", { kit: "mcp-seeding-kit" });
+    expect(seedingPath.data.pillars[0].shortName).toContain("<untrusted_data");
+
+    // create_flashcards rejects invalid topicId / sectionId and starts empty deck position at 0
+    const badTopicCard = await callTool(app, aliceRwToken, "create_flashcards", {
+      kit: "mcp-seeding-kit",
+      cards: [{ front: "Q", back: "A", topicId: "missing-topic" }],
+    });
+    expect(badTopicCard.isError).toBe(true);
+
+    const badSectionCard = await callTool(app, aliceRwToken, "create_flashcards", {
+      kit: "mcp-seeding-kit",
+      cards: [{ front: "Q", back: "A", sectionId: "missing-section" }],
+    });
+    expect(badSectionCard.isError).toBe(true);
+
+    const emptyDeckRow = db
+      .prepare("SELECT id FROM decks WHERE ownerId = ? AND kit_id = ? LIMIT 1")
+      .get(aliceId, seedingKit.kit.id) as { id: string };
+    const dirtyBeforeMcpCards = getCurrentRagDirtySeq(aliceId, seedingKit.kit.id);
+    const createdInEmptyDeck = await callTool<{ cards: Array<{ id: string }> }>(
+      app,
+      aliceRwToken,
+      "create_flashcards",
+      {
+        kit: "mcp-seeding-kit",
+        deckId: emptyDeckRow.id,
+        cards: [
+          {
+            front: "Empty deck first card",
+            back: "Zero position",
+            pillarId: "basics",
+            topicId: "borrowing",
+            sectionId: "mechanics",
+          },
+          { front: "Empty deck second card", back: "One position" },
+        ],
+      },
+    );
+    expect(createdInEmptyDeck.isError).toBeUndefined();
+    const positions = db
+      .prepare("SELECT position FROM flashcards WHERE ownerId = ? AND deck_id = ? ORDER BY position ASC")
+      .all(aliceId, emptyDeckRow.id) as Array<{ position: number }>;
+    expect(positions.map((p) => p.position)).toEqual([0, 1]);
+    expect(getCurrentRagDirtySeq(aliceId, seedingKit.kit.id)).toBeGreaterThan(dirtyBeforeMcpCards);
+
+    // review_card: rating 1 (Again, quality 1) preserves remediation_queue while rating 2 (Hard, quality 3) resolves it
+    const sdKitRow = db
+      .prepare("SELECT id FROM kits WHERE ownerId = ? AND slug = ?")
+      .get(aliceId, kitSlug) as { id: string };
+    const remInsert = db.prepare(
+      `INSERT INTO remediation_queue (ownerId, kit_id, card_id, source_card_id, node_id, node_name, reason)
+       VALUES (?, ?, ?, ?, ?, 'Prereq Node', 'Lapse test')`,
+    );
+    remInsert.run(aliceId, sdKitRow.id, prereqCardId, advancedCardId, prereqNodeId);
+
+    await callTool(app, aliceRwToken, "review_card", { cardId: prereqCardId, rating: 1 });
+    expect(
+      (
+        db
+          .prepare(
+            "SELECT COUNT(*) AS c FROM remediation_queue WHERE ownerId = ? AND card_id = ? AND resolved_at IS NULL",
+          )
+          .get(aliceId, prereqCardId) as { c: number }
+      ).c,
+    ).toBeGreaterThanOrEqual(1);
+
+    await callTool(app, aliceRwToken, "review_card", { cardId: prereqCardId, rating: 2 });
+    expect(
+      (
+        db
+          .prepare(
+            "SELECT COUNT(*) AS c FROM remediation_queue WHERE ownerId = ? AND card_id = ? AND resolved_at IS NULL",
+          )
+          .get(aliceId, prereqCardId) as { c: number }
+      ).c,
+    ).toBe(0);
+
+    // Hook errors inside queueLapseRemediation do not crash review_card response
+    db.exec(`
+      CREATE TRIGGER tmp_fail_remediation BEFORE INSERT ON remediation_queue
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated remediation hook failure');
+      END;
+    `);
+    try {
+      const hookSafeReview = await callTool<{ cardId: string; rating: number }>(
+        app,
+        aliceRwToken,
+        "review_card",
+        { cardId: advancedCardId, rating: 1 },
+      );
+      expect(hookSafeReview.isError).toBeUndefined();
+      expect(hookSafeReview.data).toMatchObject({ cardId: advancedCardId, rating: 1 });
+    } finally {
+      db.exec("DROP TRIGGER IF EXISTS tmp_fail_remediation");
+    }
+
+    // commit_guide_note stores canonical `${topicId} — ${sectionId}` RAG title (0 re-embeds) & marks RAG dirty
+    const dirtyBeforeCommitNote = getCurrentRagDirtySeq(aliceId, sdKitRow.id);
+    await callTool(app, aliceRwToken, "commit_guide_note", {
+      kit: kitSlug,
+      pillarId: firstPillar.id,
+      topicId: firstTopicId,
+      sectionId: firstSectionId,
+      content: "Canonical guide note hash alignment verification.",
+      mode: "replace",
+    });
+    expect(getCurrentRagDirtySeq(aliceId, sdKitRow.id)).toBeGreaterThan(dirtyBeforeCommitNote);
+    const guideRagRow = db
+      .prepare(
+        `SELECT title FROM rag_chunks WHERE ownerId = ? AND kit_id = ? AND kind = 'guide' AND source_ref_id = ?`,
+      )
+      .get(aliceId, sdKitRow.id, `${firstPillar.id}:${firstTopicId}:${firstSectionId}`) as
+      | { title: string }
+      | undefined;
+    expect(guideRagRow?.title).toBe(`${firstTopicId} — ${firstSectionId}`);
+    expect(await syncDomainSourcesToRag(db, aliceScope, sdKitRow.id)).toBe(0);
   });
 });

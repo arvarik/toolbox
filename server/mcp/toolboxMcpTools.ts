@@ -14,7 +14,7 @@ import {
 } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { completable } from "@modelcontextprotocol/sdk/server/completable.js";
 import db from "../db.ts";
-import { NotFoundError, ValidationError } from "../platform/net/errors.ts";
+import { log, NotFoundError, ValidationError } from "../platform/net/errors.ts";
 import type { Scope } from "../platform/tenancy/scope.ts";
 import {
   MAX_TOOL_INPUT_ELEMENTS,
@@ -49,6 +49,7 @@ import { queueLapseRemediation } from "../graph/remediation.ts";
 import { deckSessionCards, saveReview } from "../routes/decks.ts";
 import {
   hybridSearch,
+  markRagDirty,
   syncDomainSourcesToRag,
   upsertRagChunk,
   upsertRagChunksBatch,
@@ -528,7 +529,7 @@ function registerToolboxTools(
     "list_kits",
     {
       status: z
-        .enum(["ready", "compiling", "failed"])
+        .enum(["ready", "compiling", "seeding", "failed"])
         .optional()
         .describe("Optional compiler status filter"),
     },
@@ -602,7 +603,7 @@ function registerToolboxTools(
       const targetKit = args.kit ? getOwnedKit(db, scope, args.kit) : null;
       const kitId = targetKit?.id;
 
-      await syncDomainSourcesToRag(db, scope, kitId);
+      await syncDomainSourcesToRag(db, scope, kitId, { pruneStale: true });
       const hits = await hybridSearch(db, scope, args.query, {
         kitId,
         kinds: args.kinds as RagChunkKind[] | undefined,
@@ -709,7 +710,13 @@ function registerToolboxTools(
       assertWritableToken(options.readOnly, "create_flashcards");
       const kitDetail = getOwnedKit(db, scope, args.kit);
       const validNodes = nodeMap(kitDetail.skeleton.graph.nodes);
-      const validPillars = new Set(kitDetail.skeleton.pillars.map((p) => p.id));
+      const pillarById = new Map(kitDetail.skeleton.pillars.map((p) => [p.id, p]));
+      const allTopicIds = new Set(
+        kitDetail.skeleton.pillars.flatMap((p) => p.topics.map((t) => t.id)),
+      );
+      const allSectionIds = new Set(
+        kitDetail.skeleton.pillars.flatMap((p) => p.sections.map((s) => s.id)),
+      );
       const hasPrereqCard = db.prepare(
         `SELECT 1 FROM flashcards f
          JOIN decks d ON d.ownerId = f.ownerId AND d.id = f.deck_id
@@ -722,10 +729,47 @@ function registerToolboxTools(
             `Unknown nodeId "${item.nodeId}" for Kit "${kitDetail.slug}". Call get_kit_path to inspect valid node IDs.`,
           );
         }
-        if (item.pillarId && !validPillars.has(item.pillarId)) {
-          throw new ValidationError(
-            `Unknown pillarId "${item.pillarId}" for Kit "${kitDetail.slug}".`,
-          );
+        if (item.pillarId) {
+          const pillar = pillarById.get(item.pillarId);
+          if (!pillar) {
+            throw new ValidationError(
+              `Unknown pillarId "${item.pillarId}" for Kit "${kitDetail.slug}".`,
+            );
+          }
+          if (item.topicId && !pillar.topics.some((t) => t.id === item.topicId)) {
+            throw new ValidationError(
+              `Unknown topicId "${item.topicId}" in pillar "${pillar.id}" for Kit "${kitDetail.slug}".`,
+            );
+          }
+          if (item.sectionId && !pillar.sections.some((s) => s.id === item.sectionId)) {
+            throw new ValidationError(
+              `Unknown sectionId "${item.sectionId}" in pillar "${pillar.id}" for Kit "${kitDetail.slug}".`,
+            );
+          }
+        } else {
+          if (item.topicId && !allTopicIds.has(item.topicId)) {
+            throw new ValidationError(
+              `Unknown topicId "${item.topicId}" for Kit "${kitDetail.slug}".`,
+            );
+          }
+          if (item.sectionId && !allSectionIds.has(item.sectionId)) {
+            throw new ValidationError(
+              `Unknown sectionId "${item.sectionId}" for Kit "${kitDetail.slug}".`,
+            );
+          }
+          if (
+            item.topicId &&
+            item.sectionId &&
+            !kitDetail.skeleton.pillars.some(
+              (p) =>
+                p.topics.some((t) => t.id === item.topicId) &&
+                p.sections.some((s) => s.id === item.sectionId),
+            )
+          ) {
+            throw new ValidationError(
+              `Invalid (topicId="${item.topicId}", sectionId="${item.sectionId}") combination for Kit "${kitDetail.slug}".`,
+            );
+          }
         }
         if (
           item.prerequisiteCardId &&
@@ -775,7 +819,7 @@ function registerToolboxTools(
           "SELECT MAX(position) AS maxPos FROM flashcards WHERE ownerId = ? AND deck_id = ?",
         )
         .get(scope.ownerId, deck.id) as { maxPos: number | null } | undefined;
-      let nextPos = (maxPosRow?.maxPos ?? 0) + 1;
+      let nextPos = (maxPosRow?.maxPos ?? -1) + 1;
 
       const insertCard = db.prepare(
         `INSERT INTO flashcards (
@@ -828,6 +872,7 @@ function registerToolboxTools(
           content: `${c.front}\n${c.back}`,
         })),
       );
+      markRagDirty(scope.ownerId, kitDetail.id);
 
       return answer(
         `Created ${countLabel(created.length, "flashcard")} in deck "${deck.name}" (Kit "${kitDetail.slug}").`,
@@ -907,13 +952,27 @@ function registerToolboxTools(
       const settings = parseDeckSettings(card.deck_settings);
       const updated = calculateNextSrsState(card, quality, settings, args.confidence);
 
-      db.transaction(() => saveReview(scope, card.id, updated))();
-      const implicitCreditCount =
-        quality >= 4 && (card.state === 2 || updated.state === 2)
-          ? creditReviewedCard(db, scope, kitDetail, card)
-          : 0;
-      const remediation =
-        quality < 3 ? queueLapseRemediation(db, scope, kitDetail, card) : [];
+      saveReview(scope, card.id, updated, quality);
+      let implicitCreditCount = 0;
+      if (quality >= 4 && (card.state === 2 || updated.state === 2)) {
+        try {
+          implicitCreditCount = creditReviewedCard(db, scope, kitDetail, card);
+        } catch (err) {
+          log.warn("MCP", "Implicit credit propagation failed during review_card", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      let remediation: ReturnType<typeof queueLapseRemediation> = [];
+      if (quality < 3) {
+        try {
+          remediation = queueLapseRemediation(db, scope, kitDetail, card);
+        } catch (err) {
+          log.warn("MCP", "Remediation planning failed during review_card", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
 
       const refreshed = db
         .prepare("SELECT * FROM flashcards WHERE ownerId = ? AND id = ?")
@@ -986,10 +1045,6 @@ function registerToolboxTools(
         );
       }
 
-      const pillar = kitDetail.skeleton.pillars.find((p) => p.id === args.pillarId)!;
-      const topic = pillar.topics.find((t) => t.id === args.topicId)!;
-      const section = pillar.sections.find((s) => s.id === args.sectionId)!;
-
       const existing = db
         .prepare(
           `SELECT content FROM guide_content
@@ -1032,9 +1087,10 @@ function registerToolboxTools(
         kitId: kitDetail.id,
         kind: "guide",
         sourceRefId: `${args.pillarId}:${args.topicId}:${args.sectionId}`,
-        title: `${topic.name} — ${section.name}`,
+        title: `${args.topicId} — ${args.sectionId}`,
         content: finalContent,
       });
+      markRagDirty(scope.ownerId, kitDetail.id);
 
       return answer(
         `Committed ${finalContent.length} chars to Guide slot ${args.pillarId}/${args.topicId}/${args.sectionId} in Kit "${kitDetail.slug}".`,

@@ -699,6 +699,13 @@ export async function importKitBackupZip(
   zipBuf: Buffer,
   opts: { onCollision?: ImportCollisionPolicy } = {},
 ): Promise<Mode1ImportResult> {
+  const onCollision = opts.onCollision ?? "error";
+  if (onCollision === "update") {
+    throw new ValidationError(
+      'Backup ZIP imports cannot use onCollision="update" because full backups cannot merge user data into an existing Kit; choose "copy" or "replace".',
+    );
+  }
+
   const entries = await extractZipArchive(zipBuf, {
     allowedPath: isAllowedBackupEntryPath,
     maxEntryBytes: (name) =>
@@ -777,9 +784,12 @@ export async function importKitBackupZip(
     }
   }
 
-  const onCollision = opts.onCollision ?? "error";
   const resolved = resolveImportCollision(db, scope, verifiedSkeleton, onCollision);
-  if (resolved.synced) return resolved.synced;
+  if (resolved.synced) {
+    throw new ValidationError(
+      'Backup ZIP imports cannot use onCollision="update"; choose "copy" or "replace".',
+    );
+  }
 
   const { existingId, targetSlug, mode, storedSkeleton, newKitId } = resolved;
   const replaceKitId = existingId && onCollision === "replace" ? existingId : null;

@@ -63,6 +63,34 @@ export function formatFlashcardRagContent(front: string, back: string): string {
 }
 
 const syncWatermarksByDb = new WeakMap<Database.Database, Map<string, number>>();
+const syncQueuesByDb = new WeakMap<Database.Database, Map<string, Promise<void>>>();
+
+async function withOwnerSyncLock<T>(
+  db: Database.Database,
+  ownerId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  let queues = syncQueuesByDb.get(db);
+  if (!queues) {
+    queues = new Map();
+    syncQueuesByDb.set(db, queues);
+  }
+  const prev = queues.get(ownerId) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  queues.set(ownerId, next);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (queues.get(ownerId) === next) {
+      queues.delete(ownerId);
+    }
+  }
+}
 
 function sha256Hex(input: string): string {
   return crypto.createHash("sha256").update(input).digest("hex");
@@ -182,10 +210,22 @@ export function ensureEmbeddingStore(
   };
 }
 
+export interface UpsertRagBatchOptions {
+  shouldWriteRow?: (item: {
+    chunkId: string;
+    kitId: string;
+    kind: RagChunkKind;
+    sourceRefId: string;
+    contentHash: string;
+    prevContentHash: string | null;
+  }) => boolean;
+}
+
 export async function upsertRagChunksBatch(
   db: Database.Database,
   scope: Scope,
   inputs: readonly UpsertRagChunkInput[],
+  opts?: UpsertRagBatchOptions,
 ): Promise<number> {
   if (inputs.length === 0) return 0;
   const cfg = getEmbeddingsConfig();
@@ -245,6 +285,7 @@ export async function upsertRagChunksBatch(
     contentHash: string;
     embedding: Float32Array | null;
     prevRowid: number | bigint | null;
+    prevContentHash: string | null;
   }> = [];
 
   for (const item of inputs) {
@@ -283,6 +324,7 @@ export async function upsertRagChunksBatch(
       contentHash,
       embedding: item.embedding ?? null,
       prevRowid: prev?.rowid ?? null,
+      prevContentHash: prev?.content_hash ?? null,
     });
   }
 
@@ -332,6 +374,9 @@ export async function upsertRagChunksBatch(
       updated_at = datetime('now')
     WHERE rag_chunks.ownerId = excluded.ownerId
   `);
+  const selCurrentChunkStmt = db.prepare(
+    "SELECT rowid, content_hash FROM rag_chunks WHERE ownerId = ? AND chunk_id = ?",
+  );
   const selRowidStmt = db.prepare(
     "SELECT rowid FROM rag_chunks WHERE ownerId = ? AND chunk_id = ?",
   );
@@ -352,9 +397,31 @@ export async function upsertRagChunksBatch(
   );
 
   const ownerTok = ownerTokFor(scope.ownerId);
+  let writtenCount = 0;
 
   const writeBatch = db.transaction(() => {
     for (const row of toProcess) {
+      if (opts?.shouldWriteRow) {
+        const cur = selCurrentChunkStmt.get(scope.ownerId, row.chunkId) as
+          | { rowid: number | bigint; content_hash: string }
+          | undefined;
+        if ((cur?.content_hash ?? null) !== row.prevContentHash) {
+          continue;
+        }
+        if (
+          !opts.shouldWriteRow({
+            chunkId: row.chunkId,
+            kitId: row.kitId,
+            kind: row.kind,
+            sourceRefId: row.sourceRefId,
+            contentHash: row.contentHash,
+            prevContentHash: row.prevContentHash,
+          })
+        ) {
+          continue;
+        }
+      }
+
       const hasValidVec =
         row.embedding !== null && row.embedding.length === dimension;
       const upsertInfo = upsertChunkStmt.run(
@@ -370,22 +437,21 @@ export async function upsertRagChunksBatch(
         hasValidVec ? embeddingGen : null,
       );
 
+      const currentRow = selRowidStmt.get(scope.ownerId, row.chunkId) as
+        | { rowid: number | bigint }
+        | undefined;
       const targetRowid =
+        currentRow?.rowid ??
         row.prevRowid ??
-        (upsertInfo.changes > 0
-          ? upsertInfo.lastInsertRowid
-          : (
-              selRowidStmt.get(scope.ownerId, row.chunkId) as
-                | { rowid: number | bigint }
-                | undefined
-            )?.rowid);
+        (upsertInfo.changes > 0 ? upsertInfo.lastInsertRowid : undefined);
       if (targetRowid === undefined) continue;
 
-      if (row.prevRowid !== null) {
-        const ftsDelInfo = delFtsByRowidStmt.run(row.prevRowid, ownerTok);
-        if (ftsDelInfo.changes === 0) {
-          delFtsFallbackStmt.run(ownerTok, row.chunkId);
-        }
+      if (row.prevRowid !== null && row.prevRowid !== targetRowid) {
+        delFtsByRowidStmt.run(row.prevRowid, ownerTok);
+      }
+      const ftsDelInfo = delFtsByRowidStmt.run(targetRowid, ownerTok);
+      if (ftsDelInfo.changes === 0) {
+        delFtsFallbackStmt.run(ownerTok, row.chunkId);
       }
       insFtsStmt.run(
         targetRowid,
@@ -407,11 +473,12 @@ export async function upsertRagChunksBatch(
           row.embedding,
         );
       }
+      writtenCount++;
     }
   });
   writeBatch();
 
-  if (toProcess.length >= 16) {
+  if (writtenCount >= 16) {
     try {
       db.pragma("optimize = 0x10002");
     } catch {
@@ -419,7 +486,7 @@ export async function upsertRagChunksBatch(
     }
   }
 
-  return toProcess.length;
+  return writtenCount;
 }
 
 export async function upsertRagChunk(
@@ -628,144 +695,223 @@ export async function syncDomainSourcesToRag(
   kitId?: string,
   opts: { pruneStale?: boolean } = {},
 ): Promise<number> {
-  const k = kitId ?? null;
-  const initialCfg = getEmbeddingsConfig();
-  const initialGen = getEmbeddingGen();
-  const initialWatermarkKey = `${scope.ownerId}:${kitId ?? "*"}:${initialGen}:${initialCfg.dimension}`;
-  const startDirtySeq = getCurrentRagDirtySeq(scope.ownerId, kitId);
-  let dbWatermarks = syncWatermarksByDb.get(db);
-  if (!dbWatermarks) {
-    dbWatermarks = new Map();
-    syncWatermarksByDb.set(db, dbWatermarks);
-  }
-  if (!opts.pruneStale && dbWatermarks.get(initialWatermarkKey) === startDirtySeq) {
-    return 0;
-  }
+  return withOwnerSyncLock(db, scope.ownerId, async () => {
+    const k = kitId ?? null;
+    const initialCfg = getEmbeddingsConfig();
+    const initialGen = getEmbeddingGen();
+    const initialWatermarkKey = `${scope.ownerId}:${kitId ?? "*"}:${initialGen}:${initialCfg.dimension}`;
+    const startDirtySeq = getCurrentRagDirtySeq(scope.ownerId, kitId);
+    let dbWatermarks = syncWatermarksByDb.get(db);
+    if (!dbWatermarks) {
+      dbWatermarks = new Map();
+      syncWatermarksByDb.set(db, dbWatermarks);
+    }
+    if (!opts.pruneStale && dbWatermarks.get(initialWatermarkKey) === startDirtySeq) {
+      return 0;
+    }
 
-  const inputs: UpsertRagChunkInput[] = [];
+    const inputs: UpsertRagChunkInput[] = [];
 
-  const guideRows = db
-    .prepare(
-      `SELECT kit_id, pillar_id, topic_id, section_id, content
-       FROM guide_content
-       WHERE ownerId = ? AND (? IS NULL OR kit_id = ?)
-         AND content IS NOT NULL AND trim(content, ' ' || char(9) || char(10) || char(13)) != ''`,
-    )
-    .all(scope.ownerId, k, k) as Array<{
-    kit_id: string;
-    pillar_id: string;
-    topic_id: string;
-    section_id: string;
-    content: string;
-  }>;
+    db.transaction(() => {
+      const guideRows = db
+        .prepare(
+          `SELECT kit_id, pillar_id, topic_id, section_id, content
+           FROM guide_content
+           WHERE ownerId = ? AND (? IS NULL OR kit_id = ?)
+             AND content IS NOT NULL AND trim(content, ' ' || char(9) || char(10) || char(13)) != ''`,
+        )
+        .all(scope.ownerId, k, k) as Array<{
+        kit_id: string;
+        pillar_id: string;
+        topic_id: string;
+        section_id: string;
+        content: string;
+      }>;
 
-  for (const g of guideRows) {
-    inputs.push({
-      kitId: g.kit_id,
-      kind: "guide",
-      sourceRefId: `${g.pillar_id}:${g.topic_id}:${g.section_id}`,
-      title: `${g.topic_id} — ${g.section_id}`,
-      content: g.content,
-    });
-  }
+      for (const g of guideRows) {
+        inputs.push({
+          kitId: g.kit_id,
+          kind: "guide",
+          sourceRefId: `${g.pillar_id}:${g.topic_id}:${g.section_id}`,
+          title: `${g.topic_id} — ${g.section_id}`,
+          content: g.content,
+        });
+      }
 
-  const cardRows = db
-    .prepare(
-      `SELECT f.id, d.kit_id, f.node_id, f.front, f.back
-       FROM flashcards f
-       JOIN decks d ON d.id = f.deck_id AND d.ownerId = f.ownerId
-       WHERE f.ownerId = ? AND (? IS NULL OR d.kit_id = ?)`,
-    )
-    .all(scope.ownerId, k, k) as Array<{
-    id: string;
-    kit_id: string;
-    node_id: string | null;
-    front: string;
-    back: string;
-  }>;
+      const cardRows = db
+        .prepare(
+          `SELECT f.id, d.kit_id, f.node_id, f.front, f.back
+           FROM flashcards f
+           JOIN decks d ON d.id = f.deck_id AND d.ownerId = f.ownerId
+           WHERE f.ownerId = ? AND (? IS NULL OR d.kit_id = ?)`,
+        )
+        .all(scope.ownerId, k, k) as Array<{
+        id: string;
+        kit_id: string;
+        node_id: string | null;
+        front: string;
+        back: string;
+      }>;
 
-  for (const c of cardRows) {
-    inputs.push({
-      kitId: c.kit_id,
-      kind: "flashcard",
-      sourceRefId: c.id,
-      nodeId: c.node_id,
-      title: c.front,
-      content: formatFlashcardRagContent(c.front, c.back),
-    });
-  }
+      for (const c of cardRows) {
+        inputs.push({
+          kitId: c.kit_id,
+          kind: "flashcard",
+          sourceRefId: c.id,
+          nodeId: c.node_id,
+          title: c.front,
+          content: formatFlashcardRagContent(c.front, c.back),
+        });
+      }
 
-  const sourceRows = db
-    .prepare(
-      `SELECT sc.id, sc.kit_id, sc.text, s.title
+      const sourceRows = db
+        .prepare(
+          `SELECT sc.id, sc.kit_id, sc.text, s.title
+           FROM kit_source_chunks sc
+           JOIN kit_sources s ON s.id = sc.source_id AND s.ownerId = sc.ownerId
+           WHERE sc.ownerId = ? AND (? IS NULL OR sc.kit_id = ?)`,
+        )
+        .all(scope.ownerId, k, k) as Array<{
+        id: string;
+        kit_id: string;
+        text: string;
+        title: string;
+      }>;
+
+      for (const sr of sourceRows) {
+        inputs.push({
+          kitId: sr.kit_id,
+          kind: "source_chunk",
+          sourceRefId: sr.id,
+          title: sr.title,
+          content: sr.text,
+        });
+      }
+
+      const episodicRows = db
+        .prepare(
+          `SELECT id, kit_id, memory_text
+           FROM episodic_memory
+           WHERE ownerId = ? AND (? IS NULL OR kit_id = ?)`,
+        )
+        .all(scope.ownerId, k, k) as Array<{
+        id: number;
+        kit_id: string;
+        memory_text: string;
+      }>;
+
+      for (const ep of episodicRows) {
+        inputs.push({
+          kitId: ep.kit_id,
+          kind: "episodic",
+          sourceRefId: String(ep.id),
+          title: "Episodic Memory",
+          content: ep.memory_text,
+        });
+      }
+
+      if (opts.pruneStale) {
+        const liveIds = new Set<string>();
+        for (const item of inputs) {
+          if (item.content.trim()) liveIds.add(resolveChunkId(scope.ownerId, item));
+        }
+        const storedRows = db
+          .prepare(
+            "SELECT chunk_id FROM rag_chunks WHERE ownerId = ? AND (? IS NULL OR kit_id = ?)",
+          )
+          .all(scope.ownerId, k, k) as Array<{ chunk_id: string }>;
+        const staleIds = storedRows
+          .map((r) => r.chunk_id)
+          .filter((id) => !liveIds.has(id));
+        if (staleIds.length > 0) {
+          deleteRagChunksByIds(db, scope, staleIds);
+        }
+      }
+    })();
+
+    const checkGuideStmt = db.prepare(
+      `SELECT content FROM guide_content
+       WHERE ownerId = ? AND kit_id = ? AND pillar_id = ? AND topic_id = ? AND section_id = ?`,
+    );
+    const checkCardStmt = db.prepare(
+      "SELECT front, back FROM flashcards WHERE ownerId = ? AND id = ?",
+    );
+    const checkSourceChunkStmt = db.prepare(
+      `SELECT sc.text, s.title
        FROM kit_source_chunks sc
        JOIN kit_sources s ON s.id = sc.source_id AND s.ownerId = sc.ownerId
-       WHERE sc.ownerId = ? AND (? IS NULL OR sc.kit_id = ?)`,
-    )
-    .all(scope.ownerId, k, k) as Array<{
-    id: string;
-    kit_id: string;
-    text: string;
-    title: string;
-  }>;
+       WHERE sc.ownerId = ? AND sc.id = ?`,
+    );
+    const checkEpisodicStmt = db.prepare(
+      "SELECT memory_text FROM episodic_memory WHERE ownerId = ? AND id = ?",
+    );
 
-  for (const sr of sourceRows) {
-    inputs.push({
-      kitId: sr.kit_id,
-      kind: "source_chunk",
-      sourceRefId: sr.id,
-      title: sr.title,
-      content: sr.text,
+    const isDomainRowFresh = (item: {
+      kitId: string;
+      kind: RagChunkKind;
+      sourceRefId: string;
+      contentHash: string;
+    }): boolean => {
+      if (item.kind === "guide") {
+        const parts = item.sourceRefId.split(":");
+        if (parts.length < 3) return false;
+        const [pillarId, topicId, ...rest] = parts;
+        const sectionId = rest.join(":");
+        const row = checkGuideStmt.get(
+          scope.ownerId,
+          item.kitId,
+          pillarId,
+          topicId,
+          sectionId,
+        ) as { content: string | null } | undefined;
+        const trimmed = row?.content?.trim() ?? "";
+        if (!trimmed) return false;
+        const title = `${topicId} — ${sectionId}`.trim();
+        return sha256Hex(`${title}\n${trimmed}`) === item.contentHash;
+      }
+      if (item.kind === "flashcard") {
+        const row = checkCardStmt.get(scope.ownerId, item.sourceRefId) as
+          | { front: string; back: string }
+          | undefined;
+        if (!row) return false;
+        const title = row.front.trim();
+        const content = formatFlashcardRagContent(row.front, row.back).trim();
+        if (!content) return false;
+        return sha256Hex(`${title}\n${content}`) === item.contentHash;
+      }
+      if (item.kind === "source_chunk") {
+        const row = checkSourceChunkStmt.get(scope.ownerId, item.sourceRefId) as
+          | { text: string; title: string }
+          | undefined;
+        if (!row) return false;
+        const title = row.title.trim();
+        const content = row.text.trim();
+        if (!content) return false;
+        return sha256Hex(`${title}\n${content}`) === item.contentHash;
+      }
+      if (item.kind === "episodic") {
+        const memId = Number(item.sourceRefId);
+        if (!Number.isSafeInteger(memId)) return false;
+        const row = checkEpisodicStmt.get(scope.ownerId, memId) as
+          | { memory_text: string }
+          | undefined;
+        const content = row?.memory_text?.trim() ?? "";
+        if (!content) return false;
+        return sha256Hex(`Episodic Memory\n${content}`) === item.contentHash;
+      }
+      return true;
+    };
+
+    const synced = await upsertRagChunksBatch(db, scope, inputs, {
+      shouldWriteRow: (row) => isDomainRowFresh(row),
     });
-  }
-
-  const episodicRows = db
-    .prepare(
-      `SELECT id, kit_id, memory_text
-       FROM episodic_memory
-       WHERE ownerId = ? AND (? IS NULL OR kit_id = ?)`,
-    )
-    .all(scope.ownerId, k, k) as Array<{
-    id: number;
-    kit_id: string;
-    memory_text: string;
-  }>;
-
-  for (const ep of episodicRows) {
-    inputs.push({
-      kitId: ep.kit_id,
-      kind: "episodic",
-      sourceRefId: String(ep.id),
-      title: "Episodic Memory",
-      content: ep.memory_text,
-    });
-  }
-
-  if (opts.pruneStale) {
-    const liveIds = new Set<string>();
-    for (const item of inputs) {
-      if (item.content.trim()) liveIds.add(resolveChunkId(scope.ownerId, item));
+    if (getCurrentRagDirtySeq(scope.ownerId, kitId) === startDirtySeq) {
+      const finalKey = `${scope.ownerId}:${kitId ?? "*"}:${getEmbeddingGen()}:${getEmbeddingsConfig().dimension}`;
+      dbWatermarks.set(initialWatermarkKey, startDirtySeq);
+      dbWatermarks.set(finalKey, startDirtySeq);
     }
-    const storedRows = db
-      .prepare(
-        "SELECT chunk_id FROM rag_chunks WHERE ownerId = ? AND (? IS NULL OR kit_id = ?)",
-      )
-      .all(scope.ownerId, k, k) as Array<{ chunk_id: string }>;
-    const staleIds = storedRows
-      .map((r) => r.chunk_id)
-      .filter((id) => !liveIds.has(id));
-    if (staleIds.length > 0) {
-      deleteRagChunksByIds(db, scope, staleIds);
-    }
-  }
-
-  const synced = await upsertRagChunksBatch(db, scope, inputs);
-  if (getCurrentRagDirtySeq(scope.ownerId, kitId) === startDirtySeq) {
-    const finalKey = `${scope.ownerId}:${kitId ?? "*"}:${getEmbeddingGen()}:${getEmbeddingsConfig().dimension}`;
-    dbWatermarks.set(initialWatermarkKey, startDirtySeq);
-    dbWatermarks.set(finalKey, startDirtySeq);
-  }
-  return synced;
+    return synced;
+  });
 }
 
 export function safeFtsTokens(rawQuery: string): string[] {

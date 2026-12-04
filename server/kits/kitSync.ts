@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { NotFoundError, ValidationError } from "../platform/net/errors.ts";
 import type { Scope } from "../platform/tenancy/scope.ts";
 import type { KitSkeletonV1 } from "../../shared/kits/kitSkeleton.ts";
+import { markRagDirty } from "../search/hybridSearch.ts";
 import {
   deleteGuideSlotAndRag,
   getOwnedKit,
@@ -62,7 +63,7 @@ export function syncKitStructure(
 
   const stats = db.transaction(() => {
     const nextForkedVersion =
-      opts.forkedVersion ?? normalizedSkeleton.identity.version ?? existing.forkedVersion;
+      opts.forkedVersion !== undefined ? opts.forkedVersion : existing.forkedVersion;
     const nextSharedId =
       opts.forkedFromSharedId !== undefined
         ? opts.forkedFromSharedId
@@ -359,6 +360,9 @@ export function syncKitStructure(
 
     // 4. Hydrate unseen starter cards, unseen drills, and empty-slot baseline guide notes
     const seeded = seedKitStarterContent(db, scope, existing.id, normalizedSkeleton);
+    if (remappedCards > 0 || clearedOrphanNodeCards > 0 || remappedGuideNotes > 0) {
+      markRagDirty(scope.ownerId, existing.id);
+    }
     return { ...seeded, remappedCards, clearedOrphanNodeCards, remappedGuideNotes };
   })();
 

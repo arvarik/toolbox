@@ -577,91 +577,100 @@ export async function commitStagedSourcesToKit(
     relFilePath: string | null;
     chunks: Array<{ chunkId: string; chunkIndex: number; text: string }>;
   }> = [];
+  const copiedDirs: string[] = [];
 
-  for (const src of sources) {
-    const sourceId = crypto.randomUUID();
-    let relFilePath: string | null = null;
+  try {
+    for (const src of sources) {
+      const sourceId = crypto.randomUUID();
+      let relFilePath: string | null = null;
 
-    if (src.stagedFilePath && src.safeBasename) {
-      const safeBase = sanitizeBasename(src.safeBasename);
-      const destDir = path.resolve(kitRoot, sourceId);
-      if (!destDir.startsWith(kitRoot + path.sep)) {
-        throw new ValidationError("Invalid destination source path");
+      if (src.stagedFilePath && src.safeBasename) {
+        const safeBase = sanitizeBasename(src.safeBasename);
+        const destDir = path.resolve(kitRoot, sourceId);
+        if (!destDir.startsWith(kitRoot + path.sep)) {
+          throw new ValidationError("Invalid destination source path");
+        }
+        fs.mkdirSync(destDir, { recursive: true });
+        copiedDirs.push(destDir);
+        const destFile = path.join(destDir, safeBase);
+        fs.copyFileSync(src.stagedFilePath, destFile);
+        relFilePath = `${sourceId}/${safeBase}`;
       }
-      fs.mkdirSync(destDir, { recursive: true });
-      const destFile = path.join(destDir, safeBase);
-      fs.copyFileSync(src.stagedFilePath, destFile);
-      relFilePath = `${sourceId}/${safeBase}`;
+
+      const textChunks = chunkTextByWords(
+        src.text,
+        CHUNK_TARGET_WORDS,
+        CHUNK_OVERLAP_WORDS,
+      );
+      const chunks = textChunks.map((text, chunkIndex) => ({
+        chunkId: crypto.randomUUID(),
+        chunkIndex,
+        text,
+      }));
+
+      prepared.push({ sourceId, source: src, relFilePath, chunks });
     }
 
-    const textChunks = chunkTextByWords(
-      src.text,
-      CHUNK_TARGET_WORDS,
-      CHUNK_OVERLAP_WORDS,
-    );
-    const chunks = textChunks.map((text, chunkIndex) => ({
-      chunkId: crypto.randomUUID(),
-      chunkIndex,
-      text,
-    }));
+    const insSource = db.prepare(`
+      INSERT INTO kit_sources (
+        id, ownerId, kit_id, kind, title, url, file_path, mime_type, size_bytes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    `);
+    const insChunk = db.prepare(`
+      INSERT INTO kit_source_chunks (
+        id, ownerId, kit_id, source_id, chunk_index, text
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `);
 
-    prepared.push({ sourceId, source: src, relFilePath, chunks });
-  }
-
-  const insSource = db.prepare(`
-    INSERT INTO kit_sources (
-      id, ownerId, kit_id, kind, title, url, file_path, mime_type, size_bytes, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-  `);
-  const insChunk = db.prepare(`
-    INSERT INTO kit_source_chunks (
-      id, ownerId, kit_id, source_id, chunk_index, text
-    ) VALUES (?, ?, ?, ?, ?, ?)
-  `);
-
-  const ragInputs: UpsertRagChunkInput[] = [];
-  const writeTx = db.transaction(() => {
-    for (const item of prepared) {
-      insSource.run(
-        item.sourceId,
-        scope.ownerId,
-        kitId,
-        item.source.kind,
-        item.source.title,
-        item.source.url,
-        item.relFilePath,
-        item.source.mimeType,
-        item.source.sizeBytes,
-      );
-      for (const ch of item.chunks) {
-        insChunk.run(
-          ch.chunkId,
+    const ragInputs: UpsertRagChunkInput[] = [];
+    const writeTx = db.transaction(() => {
+      for (const item of prepared) {
+        insSource.run(
+          item.sourceId,
           scope.ownerId,
           kitId,
-          item.sourceId,
-          ch.chunkIndex,
-          ch.text,
+          item.source.kind,
+          item.source.title,
+          item.source.url,
+          item.relFilePath,
+          item.source.mimeType,
+          item.source.sizeBytes,
         );
-        ragInputs.push({
-          kitId,
-          kind: "source_chunk",
-          sourceRefId: ch.chunkId,
-          title: item.source.title,
-          content: ch.text,
-        });
+        for (const ch of item.chunks) {
+          insChunk.run(
+            ch.chunkId,
+            scope.ownerId,
+            kitId,
+            item.sourceId,
+            ch.chunkIndex,
+            ch.text,
+          );
+          ragInputs.push({
+            kitId,
+            kind: "source_chunk",
+            sourceRefId: ch.chunkId,
+            title: item.source.title,
+            content: ch.text,
+          });
+        }
       }
+    });
+    writeTx();
+
+    await upsertRagChunksBatch(db, scope, ragInputs);
+
+    for (const src of sources) {
+      fs.rmSync(src.stagedDir, { recursive: true, force: true });
     }
-  });
-  writeTx();
 
-  await upsertRagChunksBatch(db, scope, ragInputs);
-
-  for (const src of sources) {
-    fs.rmSync(src.stagedDir, { recursive: true, force: true });
+    return {
+      sourceIds: prepared.map((p) => p.sourceId),
+      chunkCount: ragInputs.length,
+    };
+  } catch (err) {
+    for (const dir of copiedDirs) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    throw err;
   }
-
-  return {
-    sourceIds: prepared.map((p) => p.sourceId),
-    chunkCount: ragInputs.length,
-  };
 }

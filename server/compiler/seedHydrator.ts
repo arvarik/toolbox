@@ -100,6 +100,27 @@ export const PillarSeedLlmSchema = z.object({
 });
 
 const activeJobRunners = new Map<string, Promise<void>>();
+const activeSeedJobIds = new Set<string>();
+const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelSeedRetry(jobId: string): void {
+  const timer = retryTimers.get(jobId);
+  if (timer) {
+    clearTimeout(timer);
+    retryTimers.delete(jobId);
+  }
+}
+
+function scheduleSeedRetry(db: Database.Database, jobId: string, delayMs: number): void {
+  if (isBackgroundJobsDisabled()) return;
+  cancelSeedRetry(jobId);
+  const timer = setTimeout(() => {
+    retryTimers.delete(jobId);
+    kickSeedJobRunner(db, jobId);
+  }, delayMs);
+  timer.unref?.();
+  retryTimers.set(jobId, timer);
+}
 
 const emptySeedProgress = (totalPillars: number): SeedJobProgress => ({
   totalPillars,
@@ -287,10 +308,17 @@ export function enqueueKitSeedJob(
 /**
  * Fires the per-Pillar job runner asynchronously in the background (non-blocking).
  */
-export function kickSeedJobRunner(db: Database.Database, jobId: string): void {
-  if (isBackgroundJobsDisabled() || activeJobRunners.has(jobId)) return;
+export function kickSeedJobRunner(
+  db: Database.Database,
+  jobId: string,
+  opts: { retryDelayMs?: number } = {},
+): void {
+  if (isBackgroundJobsDisabled() || activeJobRunners.has(jobId) || activeSeedJobIds.has(jobId)) {
+    return;
+  }
+  cancelSeedRetry(jobId);
   const p = Promise.resolve()
-    .then(() => runSeedKitJob(db, jobId))
+    .then(() => runSeedKitJob(db, jobId, { autoRetry: true, retryDelayMs: opts.retryDelayMs }))
     .then(() => undefined)
     .catch((err) => {
       log.warn("compiler.seedHydrator", `Background seed job ${jobId} error: ${getErrorMessage(err)}`);
@@ -309,7 +337,7 @@ export function kickSeedJobRunner(db: Database.Database, jobId: string): void {
 export async function runSeedKitJob(
   db: Database.Database,
   jobId: string,
-  opts: { maxPillarsToProcess?: number } = {},
+  opts: { maxPillarsToProcess?: number; autoRetry?: boolean; retryDelayMs?: number } = {},
 ): Promise<SeedJobProgress | null> {
   const jobRow = db
     .prepare(
@@ -328,7 +356,7 @@ export async function runSeedKitJob(
       }
     | undefined;
 
-  if (!jobRow || !jobRow.ownerId || jobRow.status === "done") {
+  if (!jobRow || !jobRow.ownerId || (jobRow.status !== "queued" && jobRow.status !== "running")) {
     return jobRow?.progress ? parseJsonOr<SeedJobProgress | null>(jobRow.progress, null) : null;
   }
 
@@ -342,7 +370,7 @@ export async function runSeedKitJob(
 
   if (!db.prepare("SELECT id FROM kits WHERE ownerId = ? AND id = ? LIMIT 1").get(scope.ownerId, payload.kitId)) {
     db.prepare(
-      "UPDATE jobs SET status = 'done', finishedAt = CURRENT_TIMESTAMP WHERE ownerId = ? AND id = ?",
+      "UPDATE jobs SET status = 'done', finishedAt = COALESCE(finishedAt, CURRENT_TIMESTAMP) WHERE ownerId = ? AND id = ? AND status IN ('queued', 'running')",
     ).run(scope.ownerId, jobId);
     return null;
   }
@@ -361,14 +389,17 @@ export async function runSeedKitJob(
 
   let processedInThisCall = 0;
   const maxBatch = opts.maxPillarsToProcess ?? Number.POSITIVE_INFINITY;
+  activeSeedJobIds.add(jobId);
 
   try {
     while (processedInThisCall < maxBatch) {
       // Re-read fresh payload/progress in case Living Kit Expand merged new pillars mid-run
       const freshJob = db
-        .prepare("SELECT payload, progress FROM jobs WHERE ownerId = ? AND id = ?")
-        .get(scope.ownerId, jobId) as { payload: string; progress: string | null } | undefined;
-      if (!freshJob) break;
+        .prepare("SELECT payload, progress, status FROM jobs WHERE ownerId = ? AND id = ?")
+        .get(scope.ownerId, jobId) as
+        | { payload: string; progress: string | null; status: string }
+        | undefined;
+      if (!freshJob || (freshJob.status !== "queued" && freshJob.status !== "running")) break;
 
       const currentPayload = parseJsonOr<SeedJobPayload>(freshJob.payload, payload);
       progress = parseJsonOr<SeedJobProgress>(freshJob.progress, progress);
@@ -378,7 +409,12 @@ export async function runSeedKitJob(
         .get(scope.ownerId, currentPayload.kitId) as
         | { id: string; slug: string; name: string; skeleton_json: string }
         | undefined;
-      if (!kitRow) break;
+      if (!kitRow) {
+        db.prepare(
+          "UPDATE jobs SET status = 'done', finishedAt = COALESCE(finishedAt, CURRENT_TIMESTAMP) WHERE ownerId = ? AND id = ? AND status IN ('queued', 'running')",
+        ).run(scope.ownerId, jobId);
+        return null;
+      }
 
       const currentSkeleton = parseStoredSkeleton(kitRow.skeleton_json);
       const completedSet = new Set(progress.completedPillarIds);
@@ -413,6 +449,7 @@ export async function runSeedKitJob(
       const pillarNodes = currentSkeleton.graph.nodes.filter(
         (n) => n.pillarId === pillar.id && (targetNodeSet === null || targetNodeSet.has(n.id)),
       );
+      const seededInputNodeIds = new Set(pillarNodes.map((n) => n.id));
 
       if (pillarNodes.length === 0) {
         progress.completedPillarIds = Array.from(new Set([...progress.completedPillarIds, pillar.id]));
@@ -470,7 +507,12 @@ export async function runSeedKitJob(
       const latestKitRow = db
         .prepare("SELECT skeleton_json FROM kits WHERE ownerId = ? AND id = ? LIMIT 1")
         .get(scope.ownerId, kitRow.id) as { skeleton_json: string } | undefined;
-      if (!latestKitRow) break;
+      if (!latestKitRow) {
+        db.prepare(
+          "UPDATE jobs SET status = 'done', finishedAt = COALESCE(finishedAt, CURRENT_TIMESTAMP) WHERE ownerId = ? AND id = ? AND status IN ('queued', 'running')",
+        ).run(scope.ownerId, jobId);
+        return null;
+      }
 
       const latestSkeleton = parseStoredSkeleton(latestKitRow.skeleton_json);
       const latestPillar = latestSkeleton.pillars.find((p) => p.id === pillar.id);
@@ -610,22 +652,58 @@ export async function runSeedKitJob(
         },
       });
 
-      const remainingAfterThis = pendingPillars.slice(1);
-      const isFinalPillar = remainingAfterThis.length === 0;
-      const nextStatusDetail = isFinalPillar
-        ? null
-        : `Seeding Pillar ${doneIdx + 1}/${targetPillars.length}: ${remainingAfterThis[0].shortName}…`;
+      const insertedGuideSlots = new Set<string>();
+      let isFinalPillar = false;
+      let jobCancelled = false;
 
       db.transaction(() => {
-        const hydrated = seedKitStarterContent(db, scope, kitRow.id, updatedSkeleton);
+        const txJob = db
+          .prepare("SELECT payload, progress, status FROM jobs WHERE ownerId = ? AND id = ?")
+          .get(scope.ownerId, jobId) as
+          | { payload: string; progress: string | null; status: string }
+          | undefined;
+        if (!txJob || (txJob.status !== "queued" && txJob.status !== "running")) {
+          jobCancelled = true;
+          return;
+        }
+
+        const txPayload = parseJsonOr<SeedJobPayload>(txJob.payload, currentPayload);
+        const txProgress = parseJsonOr<SeedJobProgress>(txJob.progress, progress);
+
+        const hydrated = seedKitStarterContent(db, scope, kitRow.id, updatedSkeleton, {
+          insertedGuideSlotsOut: insertedGuideSlots,
+        });
+
+        const txTargetNodeSet = txPayload.targetNodeIds ? new Set(txPayload.targetNodeIds) : null;
+        const missedInCurrentPillar = updatedSkeleton.graph.nodes.filter(
+          (n) =>
+            n.pillarId === latestPillar.id &&
+            (txTargetNodeSet === null || txTargetNodeSet.has(n.id)) &&
+            !seededInputNodeIds.has(n.id),
+        );
+
+        const nextCompleted =
+          missedInCurrentPillar.length === 0
+            ? Array.from(new Set([...txProgress.completedPillarIds, latestPillar.id]))
+            : txProgress.completedPillarIds.filter((id) => id !== latestPillar.id);
+        const nextCompletedSet = new Set(nextCompleted);
+        const txTargetPillars = updatedSkeleton.pillars.filter((p) =>
+          txPayload.targetPillarIds.includes(p.id),
+        );
+        const remainingAfterThis = txTargetPillars.filter((p) => !nextCompletedSet.has(p.id));
+        isFinalPillar = remainingAfterThis.length === 0;
+        const nextDoneIdx = txTargetPillars.length - remainingAfterThis.length + 1;
+        const nextStatusDetail = isFinalPillar
+          ? null
+          : `Seeding Pillar ${nextDoneIdx}/${txTargetPillars.length}: ${remainingAfterThis[0].shortName}…`;
 
         progress = {
-          totalPillars: targetPillars.length,
-          completedPillarIds: Array.from(new Set([...progress.completedPillarIds, latestPillar.id])),
+          totalPillars: txTargetPillars.length,
+          completedPillarIds: nextCompleted,
           currentPillarId: isFinalPillar ? null : remainingAfterThis[0].id,
-          addedCards: progress.addedCards + hydrated.addedCards,
-          addedDrills: progress.addedDrills + hydrated.addedDrills,
-          addedGuideNotes: progress.addedGuideNotes + hydrated.addedGuideNotes,
+          addedCards: txProgress.addedCards + hydrated.addedCards,
+          addedDrills: txProgress.addedDrills + hydrated.addedDrills,
+          addedGuideNotes: txProgress.addedGuideNotes + hydrated.addedGuideNotes,
         };
 
         db.prepare(
@@ -649,7 +727,9 @@ export async function runSeedKitJob(
         }
       })();
 
-      if (newCardSeeds.length > 0 || newBaselineNotes.length > 0) {
+      if (jobCancelled) break;
+
+      if (newCardSeeds.length > 0 || insertedGuideSlots.size > 0) {
         markRagDirty(scope.ownerId, kitRow.id);
       }
 
@@ -686,6 +766,9 @@ export async function runSeedKitJob(
 
       for (const note of newBaselineNotes) {
         if (!note.content.trim()) continue;
+        if (!insertedGuideSlots.has(`${note.pillarId}\0${note.topicId}\0${note.sectionId}`)) {
+          continue;
+        }
         ragInputs.push({
           kitId: kitRow.id,
           kind: "guide",
@@ -704,8 +787,29 @@ export async function runSeedKitJob(
     return progress;
   } catch (err) {
     const errMsg = getErrorMessage(err);
-    const nextAttempts = (jobRow.attempts ?? 0) + 1;
-    const exhausted = nextAttempts >= (jobRow.maxAttempts ?? 3);
+    const freshErrJob = db
+      .prepare("SELECT status, attempts, maxAttempts FROM jobs WHERE ownerId = ? AND id = ?")
+      .get(scope.ownerId, jobId) as
+      | { status: string; attempts: number; maxAttempts: number }
+      | undefined;
+    const kitStillExists = Boolean(
+      db
+        .prepare("SELECT id FROM kits WHERE ownerId = ? AND id = ? LIMIT 1")
+        .get(scope.ownerId, payload.kitId),
+    );
+
+    if (!kitStillExists || (freshErrJob && freshErrJob.status !== "queued" && freshErrJob.status !== "running")) {
+      db.prepare(
+        `UPDATE jobs
+         SET status = 'failed', lastError = ?, finishedAt = COALESCE(finishedAt, CURRENT_TIMESTAMP)
+         WHERE ownerId = ? AND id = ? AND status IN ('queued', 'running')`,
+      ).run(kitStillExists ? errMsg : "Kit deleted", scope.ownerId, jobId);
+      throw err;
+    }
+
+    const nextAttempts = (freshErrJob?.attempts ?? jobRow.attempts ?? 0) + 1;
+    const maxAttempts = freshErrJob?.maxAttempts ?? jobRow.maxAttempts ?? 3;
+    const exhausted = nextAttempts >= maxAttempts;
 
     db.prepare(
       `UPDATE jobs
@@ -720,9 +824,13 @@ export async function runSeedKitJob(
          SET status = 'ready', status_detail = 'Starter seeding paused (retry via Expand Kit)', updated_at = datetime('now')
          WHERE ownerId = ? AND id = ?`,
       ).run(scope.ownerId, payload.kitId);
+    } else if (opts.autoRetry ?? shouldAutoKickSeeder()) {
+      scheduleSeedRetry(db, jobId, opts.retryDelayMs ?? Math.min(5_000, 500 * nextAttempts));
     }
 
     throw err;
+  } finally {
+    activeSeedJobIds.delete(jobId);
   }
 }
 
@@ -737,7 +845,7 @@ export interface RecoverOrphanedJobsResult {
  */
 export function recoverOrphanedRunningJobs(
   db: Database.Database,
-  opts: { ownerId?: string; kitId?: string } = {},
+  opts: { ownerId?: string; kitId?: string; excludeKinds?: readonly string[] } = {},
 ): RecoverOrphanedJobsResult {
   return db.transaction((): RecoverOrphanedJobsResult => {
     const filterOwner = opts.ownerId ?? null;
@@ -753,7 +861,8 @@ export function recoverOrphanedRunningJobs(
     }>;
 
     const orphaned = runningRows.filter((row) => {
-      if (activeJobRunners.has(row.id)) return false;
+      if (activeJobRunners.has(row.id) || activeSeedJobIds.has(row.id)) return false;
+      if (opts.excludeKinds?.includes(row.kind)) return false;
       if (opts.kitId) {
         return parseJsonOr<{ kitId?: string }>(row.payload, {}).kitId === opts.kitId;
       }

@@ -68,6 +68,7 @@ const STRIPPED_KEYS = new Set([
  */
 const FENCED_PROSE_KEYS = new Set([
   "name",
+  "shortName",
   "kitName",
   "kit_name",
   "deckName",

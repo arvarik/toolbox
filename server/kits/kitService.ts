@@ -17,6 +17,7 @@ import {
 } from "../../shared/kits/kitSkeleton.ts";
 import { SYSTEM_DESIGN_KIT_SKELETON } from "../../shared/kits/systemDesignKit.ts";
 import {
+  deleteRagChunksByIds,
   deleteRagChunksBySource,
   deleteRagChunksForKit,
   markRagDirty,
@@ -217,7 +218,7 @@ export function seedKitStarterContent(
   scope: Scope,
   kitId: string,
   skeleton: KitSkeletonV1,
-  opts: { skipBaselineNotes?: boolean } = {},
+  opts: { skipBaselineNotes?: boolean; insertedGuideSlotsOut?: Set<string> } = {},
 ): SeedHydrationResult {
   return db.transaction((): SeedHydrationResult => {
     let addedCards = 0;
@@ -367,7 +368,10 @@ export function seedKitStarterContent(
           note.sectionId,
           note.content,
         );
-        if (info.changes > 0) addedGuideNotes++;
+        if (info.changes > 0) {
+          addedGuideNotes++;
+          opts.insertedGuideSlotsOut?.add(`${note.pillarId}\0${note.topicId}\0${note.sectionId}`);
+        }
       }
     }
 
@@ -726,6 +730,11 @@ export function touchOwnedKit(db: Database.Database, scope: Scope, slugOrId: str
 export function deleteOwnedKit(db: Database.Database, scope: Scope, slugOrId: string): void {
   const current = requireRawOwnedKit(db, scope, slugOrId);
   db.transaction(() => {
+    db.prepare(
+      `UPDATE jobs
+       SET status = 'failed', lastError = 'Kit deleted', finishedAt = COALESCE(finishedAt, CURRENT_TIMESTAMP)
+       WHERE ownerId = ? AND dedupeKey = ? AND status IN ('queued', 'running')`,
+    ).run(scope.ownerId, `seed_kit:${current.id}`);
     deleteRagChunksForKit(db, scope, current.id);
     db.prepare("DELETE FROM kits WHERE ownerId = ? AND id = ?").run(scope.ownerId, current.id);
   })();
@@ -1498,4 +1507,261 @@ export function getKitSourceFile(
     downloadName: baseName || "source.bin",
     mimeType: source.mime_type || "application/octet-stream",
   };
+}
+
+export interface KitSourceSummary {
+  id: string;
+  kitId: string;
+  kind: string;
+  title: string;
+  url: string | null;
+  mimeType: string | null;
+  sizeBytes: number;
+  hasFile: boolean;
+  chunkCount: number;
+  createdAt: string | null;
+}
+
+export interface KitSourceChunkItem {
+  id: string;
+  sourceId: string;
+  chunkIndex: number;
+  text: string;
+}
+
+export interface KitMemoryItem {
+  id: number;
+  kitId: string;
+  memoryText: string;
+  importanceScore: number;
+  createdAt: string | null;
+}
+
+export function listKitSources(
+  db: Database.Database,
+  scope: Scope,
+  slugOrId: string,
+): KitSourceSummary[] {
+  const kit = requireRawOwnedKit(db, scope, slugOrId);
+  const rows = db
+    .prepare(
+      `SELECT s.id, s.kit_id, s.kind, s.title, s.url, s.file_path, s.mime_type, s.size_bytes, s.created_at,
+              COUNT(c.id) AS chunk_count
+       FROM kit_sources s
+       LEFT JOIN kit_source_chunks c
+         ON c.ownerId = s.ownerId AND c.kit_id = s.kit_id AND c.source_id = s.id
+       WHERE s.ownerId = ? AND s.kit_id = ?
+       GROUP BY s.id
+       ORDER BY s.created_at DESC, s.id ASC`,
+    )
+    .all(scope.ownerId, kit.id) as Array<{
+    id: string;
+    kit_id: string;
+    kind: string;
+    title: string;
+    url: string | null;
+    file_path: string | null;
+    mime_type: string | null;
+    size_bytes: number | null;
+    created_at: string | null;
+    chunk_count: number;
+  }>;
+
+  return rows.map((r) => ({
+    id: r.id,
+    kitId: r.kit_id,
+    kind: r.kind,
+    title: r.title,
+    url: r.url ?? null,
+    mimeType: r.mime_type ?? null,
+    sizeBytes: Number(r.size_bytes ?? 0),
+    hasFile: Boolean(r.file_path && r.file_path.trim()),
+    chunkCount: Number(r.chunk_count ?? 0),
+    createdAt: r.created_at ?? null,
+  }));
+}
+
+export function getKitSourceDetail(
+  db: Database.Database,
+  scope: Scope,
+  slugOrId: string,
+  sourceId: string,
+): { source: KitSourceSummary; chunks: KitSourceChunkItem[] } {
+  const kit = requireRawOwnedKit(db, scope, slugOrId);
+  const row = db
+    .prepare(
+      `SELECT id, kit_id, kind, title, url, file_path, mime_type, size_bytes, created_at
+       FROM kit_sources
+       WHERE ownerId = ? AND kit_id = ? AND id = ?`,
+    )
+    .get(scope.ownerId, kit.id, sourceId) as
+    | {
+        id: string;
+        kit_id: string;
+        kind: string;
+        title: string;
+        url: string | null;
+        file_path: string | null;
+        mime_type: string | null;
+        size_bytes: number | null;
+        created_at: string | null;
+      }
+    | undefined;
+
+  if (!row) throw new NotFoundError("Kit source", sourceId);
+
+  const chunkRows = db
+    .prepare(
+      `SELECT id, source_id, chunk_index, text
+       FROM kit_source_chunks
+       WHERE ownerId = ? AND kit_id = ? AND source_id = ?
+       ORDER BY chunk_index ASC`,
+    )
+    .all(scope.ownerId, kit.id, sourceId) as Array<{
+    id: string;
+    source_id: string;
+    chunk_index: number;
+    text: string;
+  }>;
+
+  const chunks: KitSourceChunkItem[] = chunkRows.map((c) => ({
+    id: c.id,
+    sourceId: c.source_id,
+    chunkIndex: Number(c.chunk_index),
+    text: c.text,
+  }));
+
+  return {
+    source: {
+      id: row.id,
+      kitId: row.kit_id,
+      kind: row.kind,
+      title: row.title,
+      url: row.url ?? null,
+      mimeType: row.mime_type ?? null,
+      sizeBytes: Number(row.size_bytes ?? 0),
+      hasFile: Boolean(row.file_path && row.file_path.trim()),
+      chunkCount: chunks.length,
+      createdAt: row.created_at ?? null,
+    },
+    chunks,
+  };
+}
+
+export function deleteKitSource(
+  db: Database.Database,
+  scope: Scope,
+  slugOrId: string,
+  sourceId: string,
+): void {
+  const kit = requireRawOwnedKit(db, scope, slugOrId);
+
+  const filePathToUnlink = db.transaction((): string | null => {
+    const source = db
+      .prepare(
+        "SELECT id, file_path FROM kit_sources WHERE ownerId = ? AND kit_id = ? AND id = ?",
+      )
+      .get(scope.ownerId, kit.id, sourceId) as
+      | { id: string; file_path: string | null }
+      | undefined;
+
+    if (!source) throw new NotFoundError("Kit source", sourceId);
+
+    const chunkRows = db
+      .prepare(
+        "SELECT id FROM kit_source_chunks WHERE ownerId = ? AND kit_id = ? AND source_id = ?",
+      )
+      .all(scope.ownerId, kit.id, sourceId) as Array<{ id: string }>;
+
+    if (chunkRows.length > 0) {
+      deleteRagChunksByIds(
+        db,
+        scope,
+        chunkRows.map((c) => `${scope.ownerId}:${kit.id}:source_chunk:${c.id}`),
+      );
+      db.prepare(
+        "DELETE FROM kit_source_chunks WHERE ownerId = ? AND kit_id = ? AND source_id = ?",
+      ).run(scope.ownerId, kit.id, sourceId);
+    }
+
+    db.prepare(
+      "DELETE FROM kit_sources WHERE ownerId = ? AND kit_id = ? AND id = ?",
+    ).run(scope.ownerId, kit.id, sourceId);
+
+    markRagDirty(scope.ownerId, kit.id);
+    return source.file_path ?? null;
+  })();
+
+  if (filePathToUnlink) {
+    const kitRoot = kitUploadsDir(scope.ownerId, kit.id);
+    const resolved = path.resolve(kitRoot, filePathToUnlink);
+    if (resolved.startsWith(kitRoot + path.sep)) {
+      const parentDir = path.dirname(resolved);
+      if (parentDir !== kitRoot && parentDir.startsWith(kitRoot + path.sep)) {
+        fs.rmSync(parentDir, { recursive: true, force: true });
+      } else {
+        fs.rmSync(resolved, { force: true });
+      }
+    }
+  }
+}
+
+export function listKitMemories(
+  db: Database.Database,
+  scope: Scope,
+  slugOrId: string,
+): KitMemoryItem[] {
+  const kit = requireRawOwnedKit(db, scope, slugOrId);
+  const rows = db
+    .prepare(
+      `SELECT id, kit_id, memory_text, importance_score, created_at
+       FROM episodic_memory
+       WHERE ownerId = ? AND kit_id = ?
+       ORDER BY importance_score DESC, created_at DESC, id DESC`,
+    )
+    .all(scope.ownerId, kit.id) as Array<{
+    id: number;
+    kit_id: string;
+    memory_text: string;
+    importance_score: number | null;
+    created_at: string | null;
+  }>;
+
+  return rows.map((r) => ({
+    id: Number(r.id),
+    kitId: r.kit_id,
+    memoryText: r.memory_text,
+    importanceScore: Number(r.importance_score ?? 0),
+    createdAt: r.created_at ?? null,
+  }));
+}
+
+export function deleteKitMemory(
+  db: Database.Database,
+  scope: Scope,
+  slugOrId: string,
+  rawMemoryId: string,
+): void {
+  const kit = requireRawOwnedKit(db, scope, slugOrId);
+  const trimmed = rawMemoryId.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new NotFoundError("Episodic memory", rawMemoryId);
+  }
+  const memId = Number(trimmed);
+  if (!Number.isSafeInteger(memId) || memId <= 0) {
+    throw new NotFoundError("Episodic memory", rawMemoryId);
+  }
+
+  db.transaction(() => {
+    const info = db
+      .prepare(
+        "DELETE FROM episodic_memory WHERE ownerId = ? AND kit_id = ? AND id = ?",
+      )
+      .run(scope.ownerId, kit.id, memId);
+    if (info.changes === 0) {
+      throw new NotFoundError("Episodic memory", rawMemoryId);
+    }
+    deleteRagChunksBySource(db, scope, kit.id, "episodic", String(memId));
+    markRagDirty(scope.ownerId, kit.id);
+  })();
 }
