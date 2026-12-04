@@ -109,17 +109,30 @@ function normalizePersonaId(raw: string | null | undefined): PersonaId {
   return 'socratic'
 }
 
+let fallbackSessionSeq = 0
+
+function generateSessionSuffix(): string {
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().slice(0, 8)
+    }
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(4)
+      crypto.getRandomValues(bytes)
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    }
+  }
+  fallbackSessionSeq += 1
+  return fallbackSessionSeq.toString(36)
+}
+
 function makeSession(
   name?: string,
   topicContext?: Partial<CommitTopicContext>,
   persona: PersonaId = 'socratic',
 ): ChatSession {
-  const rand =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID().slice(0, 8)
-      : Math.random().toString(36).slice(2, 8)
   return {
-    id: `session-${Date.now()}-${rand}`,
+    id: `session-${Date.now()}-${generateSessionSuffix()}`,
     name:
       name ||
       `Session ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
