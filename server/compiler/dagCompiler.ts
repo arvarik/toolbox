@@ -888,9 +888,7 @@ export async function compileKitDag(input: CompileKitDagInput): Promise<CompileK
     suggestedTitle ||
     pass1.identity.name.trim().slice(0, 100) ||
     cleanTopic.slice(0, 80);
-  const kitSlug = suggestedTitle
-    ? toSlugId(suggestedTitle, "custom-study-kit")
-    : toSlugId(pass1.identity.slug || kitName, "custom-study-kit");
+  const kitSlug = toSlugId(pass1.identity.slug || kitName, "custom-study-kit");
   const kitColor = pass1.identity.color.trim() || "#006a91";
   const kitIcon =
     input.suggestedIcon?.trim().slice(0, 16) ||

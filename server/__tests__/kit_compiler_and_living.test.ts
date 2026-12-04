@@ -960,6 +960,7 @@ describe("Deep Research Kit Compiler, Worker PDF Extraction, Tarjan SCC Repair, 
       },
     });
     expect(overridden.skeleton.identity.name).toBe("Stage 2 Override Title");
+    expect(overridden.skeleton.identity.slug).toBe("raft-consensus-systems");
     expect(overridden.skeleton.identity.icon).toBe("🔬");
     expect(overridden.skeleton.identity.description).toBe("Explicit Stage 2 description override.");
     expect(overridden.skeleton.capabilities).toEqual({
