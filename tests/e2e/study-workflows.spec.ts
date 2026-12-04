@@ -682,18 +682,21 @@ test.describe("Multi-Kit Study Workflows (/k/euclidean-geometry)", () => {
     );
 
     // Attempt overwrite & delete from Kit B using the same session ID
-    await instance.api(
-      "POST",
-      "/chat/sessions",
-      {
+    const conflictRes = await fetch(`${instance.baseURL}/api/chat/sessions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Toolbox-Kit": "chat-iso-kit-b",
+      },
+      body: JSON.stringify({
         session: {
           id: sharedSessionId,
           name: "Hijacked From Kit B",
           messages: [],
         },
-      },
-      { "X-Toolbox-Kit": "chat-iso-kit-b" },
-    );
+      }),
+    });
+    expect(conflictRes.status).toBe(409);
     await instance.api("DELETE", `/chat/sessions/${sharedSessionId}`, undefined, {
       "X-Toolbox-Kit": "chat-iso-kit-b",
     });

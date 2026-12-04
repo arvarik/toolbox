@@ -236,7 +236,7 @@ test.describe("Architecture Canvas, BotE Calculator & Global Search", () => {
     await cardResult.click();
 
     await expect(searchDialog).toBeHidden();
-    await expect(page).toHaveURL(/\/k\/system-design\/study$/);
+    await expect(page).toHaveURL(/\/k\/system-design\/study\?deck=[^&]+&card=/);
 
     expect(pageErrors).toEqual([]);
   });
