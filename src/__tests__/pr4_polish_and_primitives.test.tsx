@@ -43,14 +43,20 @@ describe('PR 4 — Auth, BYOK, Zero-Emoji, FlashcardReview, Pomodoro & Primitive
     }
 
     // Corrupted zero duration must not produce NaN in store or PomodoroModal SVG progress
-    useTimerStore.setState({
-      durations: { pomodoro: 0, shortBreak: 0, longBreak: 0 },
-      status: 'running',
-      endTime: Date.now() + 30_000,
-      timeLeft: 30_000,
-    })
-    useTimerStore.getState().tick()
-    expect(useTimerStore.getState().plantState).toBe('sprout')
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      useTimerStore.setState({
+        durations: { pomodoro: 0, shortBreak: 0, longBreak: 0 },
+        status: 'running',
+        endTime: Date.now() + 36_000,
+        timeLeft: 36_000,
+      })
+      useTimerStore.getState().tick()
+      expect(useTimerStore.getState().plantState).toBe('sprout')
+    } finally {
+      vi.useRealTimers()
+    }
     expect(clampTimerDurationMs(0, 25 * 60_000)).toBe(60_000)
     expect(clampTimerDurationMs(999 * 60_000, 25 * 60_000)).toBe(180 * 60_000)
     expect(formatTime(Number.NaN)).toBe('00:00')
