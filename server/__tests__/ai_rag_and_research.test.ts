@@ -1303,7 +1303,7 @@ describe("AI Capability Router, Per-User BYOK, Hybrid RAG (FTS5 + sqlite-vec), S
         .post("/api/chat/sessions")
         .set("X-Toolbox-Kit", "system-design")
         .send({ session: { id: "sess-cross-kit-iso", name: "SD Overwrite Attempt", messages: [] } })
-        .expect(200);
+        .expect(409);
 
       await aliceAgent
         .delete("/api/chat/sessions/sess-cross-kit-iso")

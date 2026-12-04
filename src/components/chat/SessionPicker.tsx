@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, type MouseEvent as ReactMouseEvent } from 'react'
 import { Plus, ChevronDown, Edit2, Trash2 } from 'lucide-react'
+import type { ChatCitation } from '../../utils/api'
 import type { PersonaDef } from './personas'
 
 export interface ChatMessage {
@@ -8,11 +9,13 @@ export interface ChatMessage {
   content: string
   model?: string
   persona?: PersonaDef
+  citations?: ChatCitation[]
 }
 
 export interface ChatSession {
   id: string
   name: string
+  persona?: string | null
   createdAt: string
   messages: ChatMessage[]
   pillarId?: string | null
@@ -112,6 +115,7 @@ export default function SessionPicker({
           {/* New session button */}
           <div style={{ padding: 'var(--space-2)', borderBottom: '1px solid var(--color-border)' }}>
             <button
+              type="button"
               className="btn btn-primary"
               style={{ width: '100%', fontSize: 'var(--text-xs)', justifyContent: 'center' }}
               onClick={() => { onCreate(); setOpen(false) }}
@@ -180,7 +184,9 @@ export default function SessionPicker({
                   {renamingId !== id && (
                     <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
                       <button
+                        type="button"
                         title="Rename"
+                        aria-label={`Rename ${s.name}`}
                         onClick={(e) => startRename(id, s.name, e)}
                         style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 3, color: 'var(--color-text-tertiary)', borderRadius: 'var(--radius-sm)', display: 'flex' }}
                       >
@@ -188,7 +194,9 @@ export default function SessionPicker({
                       </button>
                       {sortedIds.length > 1 && (
                         <button
+                          type="button"
                           title="Delete session"
+                          aria-label={`Delete ${s.name}`}
                           onClick={(e) => { e.stopPropagation(); onDelete(id); if (open && sortedIds.length <= 1) setOpen(false) }}
                           style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 3, color: 'var(--color-error)', borderRadius: 'var(--radius-sm)', display: 'flex' }}
                         >

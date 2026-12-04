@@ -79,16 +79,20 @@ describe('ChatPanel, LearningChat, SSE Streaming, XSS Safety & Multi-Kit Isolati
 
     const tools: string[] = []
     const chunks: string[] = []
+    const citationsReceived: unknown[] = []
     const full = await chatApi.stream(
       { message: 'Explain lifetimes' },
       (partial) => chunks.push(partial),
       (tool) => tools.push(tool),
+      undefined,
+      (citations) => citationsReceived.push(...citations),
     )
 
     expect(tools).toEqual(['lookup_notes'])
-    expect(full).toContain('⚙️ lookup_notes')
-    expect(full).toContain('Hello borrow checker')
+    expect(full).not.toContain('⚙️')
+    expect(full).toBe('Hello borrow checker')
     expect(chunks.at(-1)).toBe(full)
+    expect(citationsReceived).toEqual([])
     expect(fetchSpy).toHaveBeenCalledWith(
       '/api/chat/stream',
       expect.objectContaining({

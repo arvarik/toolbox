@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
-import { ArrowUpRight, GitCommit, MessageSquare, X } from 'lucide-react'
+import { ArrowUpRight, GitCommit, MessageSquare, Trash2, X } from 'lucide-react'
 import type { Pillar } from '../../shared/kits/kitSkeleton'
 import LearningChat, { type ActiveStudyTopic } from '../components/chat/LearningChat'
 import LearningTodo from '../components/chat/LearningTodo'
@@ -8,9 +8,10 @@ import type { ChatMessage, ChatSession } from '../components/chat/SessionPicker'
 import MarkdownRenderer from '../components/shared/MarkdownRenderer'
 import { Button, NotebookSheet, SegmentedControl } from '../components/ui'
 import useIsMobile from '../hooks/useIsMobile'
+import useAppStore from '../stores/appStore'
 import useCommitStore from '../stores/useCommitStore'
-import { useActiveKit, useKitRoutePrefix } from '../stores/useKitStore'
-import { guideContentApi } from '../utils/api'
+import useKitStore, { useActiveKit, useKitRoutePrefix } from '../stores/useKitStore'
+import { guideContentApi, kitsApi, type EpisodicMemoryItem } from '../utils/api'
 
 interface BottomSheetDrawerProps {
   open: boolean
@@ -85,7 +86,7 @@ function BottomSheetDrawer({
   )
 }
 
-type InspectorTab = 'guide' | 'updates'
+type InspectorTab = 'guide' | 'updates' | 'memories'
 
 /**
  * ChatPage — 3-Pane Codex Study Workspace (Curriculum Spine · Kit Stage · Notebook Inspector).
@@ -95,10 +96,22 @@ export default function ChatPage() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const prefix = useKitRoutePrefix()
-  const { kitSlug, pillars, sectionsByPillar } = useActiveKit()
+  const addToast = useAppStore((s) => s.addToast)
+  const { kitId, kitSlug, pillars, sectionsByPillar } = useActiveKit()
+  const kits = useKitStore((s) => s.kits)
   const routeKitSlug = prefix ? decodeURIComponent(prefix.slice(3)) : null
   const queryPillarId = searchParams.get('pillar')
   const queryTopicId = searchParams.get('topic')
+  const queryMemories = searchParams.get('memories')
+
+  const effectiveKitId = useMemo(
+    () =>
+      kitId ||
+      kits.find((k) => k.slug === (kitSlug || routeKitSlug || 'system-design'))?.id ||
+      routeKitSlug ||
+      null,
+    [kitId, kitSlug, routeKitSlug, kits],
+  )
 
   const [todoDrawerOpen, setTodoDrawerOpen] = useState(false)
   const [mobileNotesOpen, setMobileNotesOpen] = useState(false)
@@ -106,6 +119,8 @@ export default function ChatPage() {
     typeof window !== 'undefined' ? window.innerWidth >= 1200 : false,
   )
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('guide')
+  const [memories, setMemories] = useState<EpisodicMemoryItem[]>([])
+  const [deletingMemoryId, setDeletingMemoryId] = useState<string | number | null>(null)
 
   const startAnalysis = useCommitStore((s) => s.startAnalysis)
   const [activeStudyTopic, setActiveStudyTopic] = useState<ActiveStudyTopic | null>(null)
@@ -180,6 +195,54 @@ export default function ChatPage() {
     return () => window.removeEventListener('guide-progress-updated', loadTopicNotes)
   }, [notesVisible, loadTopicNotes])
 
+  const loadMemories = useCallback(async () => {
+    if (!effectiveKitId || !kitsApi?.listMemories) {
+      setMemories([])
+      return
+    }
+    try {
+      const res = await kitsApi.listMemories(effectiveKitId)
+      setMemories(Array.isArray(res?.memories) ? res.memories : [])
+    } catch {
+      setMemories([])
+    }
+  }, [effectiveKitId])
+
+  useEffect(() => {
+    void loadMemories()
+  }, [loadMemories])
+
+  useEffect(() => {
+    if (notesVisible && inspectorTab === 'memories') {
+      void loadMemories()
+    }
+  }, [notesVisible, inspectorTab, loadMemories])
+
+  useEffect(() => {
+    if (queryMemories === '1') {
+      setInspectorTab('memories')
+      if (isMobile) setMobileNotesOpen(true)
+      else setInspectorOpen(true)
+    }
+  }, [queryMemories, isMobile])
+
+  const handleDeleteMemory = async (memoryId: string | number) => {
+    if (!effectiveKitId || !kitsApi?.deleteMemory) return
+    setDeletingMemoryId(memoryId)
+    try {
+      await kitsApi.deleteMemory(effectiveKitId, memoryId)
+      setMemories((prev) => prev.filter((m) => String(m.id) !== String(memoryId)))
+      addToast({ type: 'info', message: 'Memory removed' })
+    } catch (err) {
+      addToast({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to delete memory',
+      })
+    } finally {
+      setDeletingMemoryId(null)
+    }
+  }
+
   const handleAskKitAboutSection = (sectionName: string, content?: string, hint?: string) => {
     const cleanExcerpt = content?.replace(/\s+/g, ' ').trim().slice(0, 200)
     const topicTitle = resolvedTopic?.topic.name ?? 'Topic'
@@ -219,6 +282,11 @@ export default function ChatPage() {
               value: 'updates',
               label: 'Updates',
               badge: committedSections.length > 0 ? committedSections.length : undefined,
+            },
+            {
+              value: 'memories',
+              label: 'Memories',
+              badge: memories.length > 0 ? memories.length : undefined,
             },
           ]}
         />
@@ -338,7 +406,7 @@ export default function ChatPage() {
               </div>
             </NotebookSheet>
           )
-        ) : (
+        ) : inspectorTab === 'updates' ? (
           <div className="space-y-4">
             <div className="rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-surface-card)] p-4">
               <h3 className="font-serif text-[15.5px] text-[var(--color-ink)]">
@@ -378,6 +446,7 @@ export default function ChatPage() {
                       pillarId: resolvedTopic.pillar.id,
                       topicId: resolvedTopic.topic.id,
                       topicName: resolvedTopic.topic.name,
+                      kitSlug: kitSlug ?? routeKitSlug ?? null,
                     })
                   }}
                 >
@@ -436,6 +505,54 @@ export default function ChatPage() {
                     })}
                   </ul>
                 )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3" data-testid="chat-memories-panel">
+            <div className="rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-surface-card)] p-3.5">
+              <h3 className="font-serif text-[15.5px] text-[var(--color-ink)]">
+                Kit Memories
+              </h3>
+              <p className="mt-1 text-[12px] leading-snug text-[var(--color-ink-muted)]">
+                Learning milestones Kit remembers across chats in this Kit.
+              </p>
+            </div>
+
+            {memories.length === 0 ? (
+              <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-card)] p-4 text-center text-xs text-[var(--color-ink-faint)]">
+                No episodic memories recorded for this Kit yet.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {memories.map((mem) => (
+                  <div
+                    key={String(mem.id)}
+                    className="flex items-start justify-between gap-2 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface-card)] p-3"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-[12.5px] leading-relaxed text-[var(--color-ink)]">
+                        {mem.memoryText}
+                      </p>
+                      <div className="flex items-center gap-2 font-mono text-[10.5px] text-[var(--color-ink-faint)] tabular-nums">
+                        {mem.importanceScore > 0 && <span>Priority {mem.importanceScore}/10</span>}
+                        {mem.createdAt && (
+                          <span>{new Date(mem.createdAt).toLocaleDateString()}</span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Delete memory"
+                      title="Delete memory"
+                      disabled={deletingMemoryId === mem.id}
+                      onClick={() => void handleDeleteMemory(mem.id)}
+                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--color-ink-faint)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-err)] disabled:opacity-50"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
           </div>

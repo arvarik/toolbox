@@ -4,10 +4,11 @@ import { tool, type ModelMessage, type ToolSet } from "ai";
 import { z } from "zod";
 import { isBackgroundJobsDisabled } from "../appConfig.ts";
 import db from "../db.ts";
-import { getErrorMessage } from "../platform/net/errors.ts";
+import { ConflictError, getErrorMessage } from "../platform/net/errors.ts";
 import { scopeOf, type Scope } from "../platform/tenancy/scope.ts";
 import { runWebResearch } from "../platform/research/webResearch.ts";
 import { resolveActiveKit, type ActiveKitContext } from "../kits/kitContext.ts";
+import { safeSkeletonSlotSet } from "../kits/kitService.ts";
 import logger from "../utils/logger.ts";
 import {
   hybridSearch,
@@ -202,6 +203,10 @@ router.get("/starters", async (req, res, next) => {
           missing: missingSections,
           profile: userProfile,
           blueprintCount: blueprint.length,
+          topicName: resolvedTopicName,
+          pillarName: resolvedPillarName,
+          kitName: kit.skeleton.identity.name,
+          rolePrompt: kit.skeleton.tutor.rolePrompt,
         }),
       )
       .digest("hex");
@@ -340,20 +345,35 @@ export function buildStudyTools(
         const ph = ids.map(() => "?").join(", ");
         const rows = db
           .prepare(
-            `SELECT id, front, back, state, ease_factor FROM flashcards WHERE ownerId = ? AND id IN (${ph})`,
+            `SELECT id, front, back, state, stability, difficulty, lapses, interval, ease_factor
+             FROM flashcards
+             WHERE ownerId = ? AND id IN (${ph})`,
           )
           .all(scope.ownerId, ...ids) as Array<{
           id: string;
           front: string;
           back: string;
           state: number;
+          stability: number | null;
+          difficulty: number | null;
+          lapses: number;
+          interval: number;
           ease_factor: number;
         }>;
         const byId = new Map(rows.map((r) => [r.id, r]));
         const ordered = ids
           .map((id) => byId.get(id))
           .filter((r): r is NonNullable<typeof r> => Boolean(r))
-          .map(({ front, back, state, ease_factor }) => ({ front, back, state, ease_factor }));
+          .map(({ front, back, state, stability, difficulty, lapses, interval, ease_factor }) => ({
+            front,
+            back,
+            state,
+            stability,
+            difficulty,
+            lapses,
+            interval,
+            ease_factor,
+          }));
         return ordered.length ? ordered : "No flashcards found.";
       },
     }),
@@ -445,10 +465,29 @@ model: ${generatedText}`;
     feature: "chat/memory",
   });
 
+  const cleanEvents = (events || [])
+    .map((ev) => ({
+      memory_text: typeof ev?.memory_text === "string" ? ev.memory_text.trim() : "",
+      importance_score: Math.max(
+        0,
+        Math.min(10, Math.round(Number(ev?.importance_score) || 0)),
+      ),
+    }))
+    .filter((ev) => ev.memory_text.length > 0);
+  if (cleanEvents.length === 0) return;
+
+  const kitStillExists = db
+    .prepare("SELECT 1 FROM kits WHERE ownerId = ? AND id = ?")
+    .get(scope.ownerId, kitId);
+  if (!kitStillExists) return;
+
   const ins = db.prepare(
     "INSERT INTO episodic_memory (ownerId, kit_id, memory_text, importance_score, embedding, created_at) VALUES (?, ?, ?, ?, ?, datetime('now'))",
   );
-  for (const ev of events || []) {
+  const checkKitStmt = db.prepare("SELECT 1 FROM kits WHERE ownerId = ? AND id = ?");
+  let insertedCount = 0;
+  for (const ev of cleanEvents) {
+    if (!checkKitStmt.get(scope.ownerId, kitId)) break;
     const info = ins.run(
       scope.ownerId,
       kitId,
@@ -456,6 +495,7 @@ model: ${generatedText}`;
       ev.importance_score,
       null,
     );
+    insertedCount++;
     await upsertRagChunk(db, scope, {
       kitId,
       kind: "episodic",
@@ -464,9 +504,9 @@ model: ${generatedText}`;
       content: ev.memory_text,
     });
   }
-  if (events?.length) {
+  if (insertedCount > 0) {
     markRagDirty(scope.ownerId, kitId);
-    logger.info(`[chat/memory] Extracted ${events.length} episodic memories.`);
+    logger.info(`[chat/memory] Extracted ${insertedCount} episodic memories.`);
   }
 }
 
@@ -509,7 +549,9 @@ router.post("/stream", async (req, res, next) => {
   };
 
   const abortController = new AbortController();
-  res.on("close", () => abortController.abort());
+  res.on("close", () => {
+    if (!res.writableEnded) abortController.abort();
+  });
 
   const heartbeat = setInterval(() => {
     if (!res.writableEnded) res.write(": ping\n\n");
@@ -1109,6 +1151,27 @@ router.post("/commit/save", async (req, res, next) => {
     return;
   }
 
+  const validSlots = safeSkeletonSlotSet(kit.skeleton);
+  const validUpdates = updates.filter(
+    (u): u is { sectionId: string; content: string } =>
+      typeof u?.sectionId === "string" &&
+      u.sectionId.trim().length > 0 &&
+      typeof u?.content === "string" &&
+      u.content.length > 0,
+  );
+  if (validUpdates.length === 0) {
+    res.status(400).json({ message: "At least one non-empty section update is required" });
+    return;
+  }
+  for (const item of validUpdates) {
+    if (!validSlots.has(`${pillarId}\0${topicId}\0${item.sectionId}`)) {
+      res.status(400).json({
+        message: `Invalid guide slot (${pillarId}/${topicId}/${item.sectionId}) for this Kit`,
+      });
+      return;
+    }
+  }
+
   try {
     const upsertStmt = db.prepare(
       `INSERT INTO guide_content (ownerId, kit_id, pillar_id, topic_id, section_id, content, committed_at)
@@ -1119,18 +1182,14 @@ router.post("/commit/save", async (req, res, next) => {
 
     let savedCount = 0;
     db.transaction(() => {
-      for (const item of updates) {
-        if (item.sectionId && item.content) {
-          upsertStmt.run(scope.ownerId, kit.id, pillarId, topicId, item.sectionId, item.content);
-          savedCount++;
-        }
+      for (const item of validUpdates) {
+        upsertStmt.run(scope.ownerId, kit.id, pillarId, topicId, item.sectionId, item.content);
+        savedCount++;
       }
     })();
 
-    const ragInputs = updates
-      .filter((u): u is { sectionId: string; content: string } =>
-        Boolean(u.sectionId && u.content?.trim()),
-      )
+    const ragInputs = validUpdates
+      .filter((u) => u.content.trim().length > 0)
       .map((u) => ({
         kitId: kit.id,
         kind: "guide" as const,
@@ -1146,6 +1205,16 @@ router.post("/commit/save", async (req, res, next) => {
     fail(res, next, "chat/commit/save", err, "Failed to save guide updates.");
   }
 });
+
+function safeParseMessages(raw: string | null): unknown[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 router.get("/sessions", (req, res, next) => {
   const scope = scopeOf(req);
@@ -1170,7 +1239,7 @@ router.get("/sessions", (req, res, next) => {
         name: r.name,
         persona: r.persona || "socratic",
         createdAt: r.created_at,
-        messages: JSON.parse(r.messages || "[]"),
+        messages: safeParseMessages(r.messages),
         pillarId: r.pillar_id,
         topicId: r.topic_id,
         topicName: r.topic_name,
@@ -1205,30 +1274,35 @@ function serializeBoundedChatSession(s: IncomingChatSession): string {
 function upsertChatSession(scope: Scope, kitId: string, s: IncomingChatSession): void {
   if (!s.id) return;
   const serializedMessages = serializeBoundedChatSession(s);
-  db.prepare(
-    `INSERT INTO chat_sessions (id, ownerId, kit_id, name, persona, messages, pillar_id, topic_id, topic_name, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-     ON CONFLICT(ownerId, id) DO UPDATE SET
-       name = excluded.name,
-       persona = excluded.persona,
-       messages = excluded.messages,
-       pillar_id = excluded.pillar_id,
-       topic_id = excluded.topic_id,
-       topic_name = excluded.topic_name,
-       updated_at = datetime('now')
-     WHERE chat_sessions.kit_id = excluded.kit_id`,
-  ).run(
-    s.id,
-    scope.ownerId,
-    kitId,
-    (typeof s.name === "string" && s.name.trim() ? s.name.trim() : "Session").slice(0, 200),
-    typeof s.persona === "string" && s.persona ? s.persona.slice(0, 64) : "socratic",
-    serializedMessages,
-    s.pillarId || null,
-    s.topicId || null,
-    s.topicName || null,
-    s.createdAt || new Date().toISOString(),
-  );
+  const info = db
+    .prepare(
+      `INSERT INTO chat_sessions (id, ownerId, kit_id, name, persona, messages, pillar_id, topic_id, topic_name, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(ownerId, id) DO UPDATE SET
+         name = excluded.name,
+         persona = excluded.persona,
+         messages = excluded.messages,
+         pillar_id = excluded.pillar_id,
+         topic_id = excluded.topic_id,
+         topic_name = excluded.topic_name,
+         updated_at = datetime('now')
+       WHERE chat_sessions.kit_id = excluded.kit_id`,
+    )
+    .run(
+      s.id,
+      scope.ownerId,
+      kitId,
+      (typeof s.name === "string" && s.name.trim() ? s.name.trim() : "Session").slice(0, 200),
+      typeof s.persona === "string" && s.persona ? s.persona.slice(0, 64) : "socratic",
+      serializedMessages,
+      s.pillarId || null,
+      s.topicId || null,
+      s.topicName || null,
+      s.createdAt || new Date().toISOString(),
+    );
+  if (info.changes === 0) {
+    throw new ConflictError("Session id belongs to a different Study Kit");
+  }
 }
 
 router.post("/sessions", (req, res, next) => {
@@ -1243,6 +1317,10 @@ router.post("/sessions", (req, res, next) => {
     upsertChatSession(scope, kit.id, session);
     res.json({ success: true });
   } catch (err) {
+    if (err instanceof ConflictError) {
+      next(err);
+      return;
+    }
     if (err instanceof Error && err.message.startsWith("Session ")) {
       res.status(400).json({ message: err.message });
       return;
@@ -1274,6 +1352,10 @@ router.post("/sessions/bulk", (req, res, next) => {
     })();
     res.json({ success: true });
   } catch (err) {
+    if (err instanceof ConflictError) {
+      next(err);
+      return;
+    }
     if (err instanceof Error && err.message.startsWith("Session ")) {
       res.status(400).json({ message: err.message });
       return;

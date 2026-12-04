@@ -11,9 +11,11 @@ import {
   Calculator,
   Check,
   Copy,
+  ExternalLink,
   GitCommit,
   Layers,
   ListChecks,
+  Loader2,
   Map as MapIcon,
   MoreHorizontal,
   RotateCcw,
@@ -29,7 +31,12 @@ import SessionPicker, { type ChatMessage, type ChatSession } from './SessionPick
 import type { CommitTopicContext } from '../../stores/useCommitStore'
 import useAppStore from '../../stores/appStore'
 import { getActiveKitSlugForRequest, useActiveKit } from '../../stores/useKitStore'
-import { chatApi, guideContentApi, type GeneratedFlashcardDraft } from '../../utils/api'
+import {
+  chatApi,
+  guideContentApi,
+  type ChatCitation,
+  type GeneratedFlashcardDraft,
+} from '../../utils/api'
 
 // ─── Session storage (scoped per Kit slug) ────────────────────────────────────
 const SESSIONS_KEY = 'toolbox_learning_sessions'
@@ -94,12 +101,42 @@ function saveCurrentId(slug: string | null | undefined, id: string): void {
   }
 }
 
-function makeSession(name?: string, topicContext?: Partial<CommitTopicContext>): ChatSession {
+function normalizePersonaId(raw: string | null | undefined): PersonaId {
+  if (raw === 'eli5' || raw === 'devil' || raw === 'gordon' || raw === 'socratic') {
+    return raw
+  }
+  if (raw === 'strict') return 'gordon'
+  return 'socratic'
+}
+
+let fallbackSessionSeq = 0
+
+function generateSessionSuffix(): string {
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().slice(0, 8)
+    }
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(4)
+      crypto.getRandomValues(bytes)
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    }
+  }
+  fallbackSessionSeq += 1
+  return fallbackSessionSeq.toString(36)
+}
+
+function makeSession(
+  name?: string,
+  topicContext?: Partial<CommitTopicContext>,
+  persona: PersonaId = 'socratic',
+): ChatSession {
   return {
-    id: `session-${Date.now()}`,
+    id: `session-${Date.now()}-${generateSessionSuffix()}`,
     name:
       name ||
       `Session ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
+    persona,
     createdAt: new Date().toISOString(),
     messages: [],
     pillarId: topicContext?.pillarId || null,
@@ -227,6 +264,7 @@ export default function LearningChat({
   const [input, setInput] = useState('')
   const [quotedSnippet, setQuotedSnippet] = useState<string | null>(() => peekStoredQuote())
   const [isLoading, setIsLoading] = useState(false)
+  const [activeTool, setActiveTool] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const [starters, setStarters] = useState<string[]>(() =>
@@ -257,10 +295,51 @@ export default function LearningChat({
   useEffect(() => {
     sessionsRef.current = sessions
   }, [sessions])
+  const personaIdRef = useRef(personaId)
+  personaIdRef.current = personaId
+
+  const pendingSavesRef = useRef<
+    Map<
+      string,
+      {
+        timer: ReturnType<typeof setTimeout>
+        session: ChatSession
+        kitSlug: string | null
+      }
+    >
+  >(new Map())
+  const lastSavedSnapshotsRef = useRef<Map<string, string>>(new Map())
+
+  const flushPendingSessionSaves = useCallback((onlyId?: string) => {
+    const entries = Array.from(pendingSavesRef.current.entries())
+    for (const [id, entry] of entries) {
+      if (onlyId && id !== onlyId) continue
+      clearTimeout(entry.timer)
+      pendingSavesRef.current.delete(id)
+      lastSavedSnapshotsRef.current.set(id, JSON.stringify(entry.session))
+      Promise.resolve(chatApi.saveSession(entry.session, entry.kitSlug)).catch((err: unknown) =>
+        console.error('Failed to sync session', err),
+      )
+    }
+  }, [])
 
   const activeTopicIdRef = useRef<string | undefined>(undefined)
 
   const lastEmittedSessionKeyRef = useRef<string>('')
+
+  const resolvedTopic = useMemo<ActiveStudyTopic | null>(() => {
+    if (activeTopic) return activeTopic
+    const pId = currentSession?.pillarId
+    const tId = currentSession?.topicId
+    if (!pId || !tId) return null
+    const p = skeleton.pillars.find((item) => item.id === pId)
+    const t = p?.topics.find((item) => item.id === tId)
+    return p && t ? { pillar: p, topic: t } : null
+  }, [activeTopic, currentSession?.pillarId, currentSession?.topicId, skeleton.pillars])
+
+  const resolvedPillarId = resolvedTopic?.pillar.id ?? null
+  const resolvedTopicId = resolvedTopic?.topic.id ?? null
+  const resolvedTopicName = resolvedTopic?.topic.name ?? null
 
   useEffect(() => {
     const sessionKey = `${currentSession?.id ?? ''}:${currentSession?.pillarId ?? ''}:${currentSession?.topicId ?? ''}`
@@ -274,14 +353,17 @@ export default function LearningChat({
   // Load from API & migrate legacy default-Kit local data if needed whenever active Kit changes
   useEffect(() => {
     let cancelled = false
+    flushPendingSessionSaves()
     abortControllerRef.current?.abort()
     abortControllerRef.current = null
     setIsLoading(false)
+    setActiveTool(null)
     setLoadedScope(null)
     setSessions({})
     setCurrentId(null)
     setSectionStatus(null)
     setErrorMsg(null)
+    lastSavedSnapshotsRef.current.clear()
     activeTopicIdRef.current = undefined
 
     async function initSessions() {
@@ -315,7 +397,7 @@ export default function LearningChat({
 
         // Bootstrap if empty
         if (Object.keys(finalSessions).length === 0) {
-          const first = makeSession()
+          const first = makeSession(undefined, undefined, personaIdRef.current)
           finalSessions = { [first.id]: first }
           await chatApi.saveSession(first)
           if (cancelled) return
@@ -331,10 +413,16 @@ export default function LearningChat({
                   new Date(finalSessions[a]?.createdAt ?? 0).getTime(),
               )[0] ?? null)
 
+        for (const [id, sess] of Object.entries(finalSessions)) {
+          lastSavedSnapshotsRef.current.set(id, JSON.stringify(sess))
+        }
         sessionsRef.current = finalSessions
         currentIdRef.current = initialId
         setSessions(finalSessions)
         setCurrentId(initialId)
+        if (initialId && finalSessions[initialId]?.persona) {
+          setPersonaId(normalizePersonaId(finalSessions[initialId].persona))
+        }
         setLoadedScope(storageScope)
       } catch (err) {
         if (cancelled) return
@@ -347,27 +435,36 @@ export default function LearningChat({
     void initSessions()
     return () => {
       cancelled = true
+      flushPendingSessionSaves()
       abortControllerRef.current?.abort()
       abortControllerRef.current = null
     }
-  }, [storageScope, isCustomKit, addToast])
+  }, [storageScope, isCustomKit, addToast, flushPendingSessionSaves])
 
-  // Persist sessions whenever they change (strictly gated on matching loadedScope)
+  // Persist sessions per-session with debounce (never drops prior session replies on fast switches)
   useEffect(() => {
     if (!isLoaded) return
     saveSessions(storageScope, sessions)
+    const captureKitSlug = effectiveKitSlug ?? null
 
-    const timer = setTimeout(() => {
-      const currId = currentIdRef.current
-      if (currId && sessions[currId]) {
-        chatApi
-          .saveSession(sessions[currId])
-          .catch((err: unknown) => console.error('Failed to sync session', err))
+    for (const [id, session] of Object.entries(sessions)) {
+      const snapshot = JSON.stringify(session)
+      if (lastSavedSnapshotsRef.current.get(id) === snapshot) continue
+
+      const existingPending = pendingSavesRef.current.get(id)
+      if (existingPending) {
+        clearTimeout(existingPending.timer)
       }
-    }, 1500)
-
-    return () => clearTimeout(timer)
-  }, [sessions, isLoaded, storageScope])
+      const timer = setTimeout(() => {
+        pendingSavesRef.current.delete(id)
+        lastSavedSnapshotsRef.current.set(id, snapshot)
+        Promise.resolve(chatApi.saveSession(session, captureKitSlug)).catch((err: unknown) =>
+          console.error('Failed to sync session', err),
+        )
+      }, 1500)
+      pendingSavesRef.current.set(id, { timer, session, kitSlug: captureKitSlug })
+    }
+  }, [sessions, isLoaded, storageScope, effectiveKitSlug])
 
   useEffect(() => {
     if (isLoaded && currentId) saveCurrentId(storageScope, currentId)
@@ -752,12 +849,14 @@ export default function LearningChat({
     }
   }
 
-  // Update messages for current session
-  const setMessages = useCallback(
-    (updaterOrMessages: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) => {
+  // Update messages for a specific session (prevents cross-session bleed if user switches mid-stream)
+  const updateSessionMessages = useCallback(
+    (
+      targetSessionId: string,
+      updaterOrMessages: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[]),
+    ) => {
       setSessions((prev) => {
-        if (!currentId) return prev
-        const session = prev[currentId]
+        const session = prev[targetSessionId]
         if (!session) return prev
         const newMessages =
           typeof updaterOrMessages === 'function'
@@ -765,21 +864,47 @@ export default function LearningChat({
             : updaterOrMessages
         return {
           ...prev,
-          [currentId]: {
+          [targetSessionId]: {
             ...session,
             messages: newMessages.slice(-MAX_MESSAGES),
           },
         }
       })
     },
-    [currentId],
+    [],
   )
+
+  const setMessages = useCallback(
+    (updaterOrMessages: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) => {
+      const targetId = currentIdRef.current
+      if (!targetId) return
+      updateSessionMessages(targetId, updaterOrMessages)
+    },
+    [updateSessionMessages],
+  )
+
+  const abortActiveStream = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+    }
+    setIsLoading(false)
+    setActiveTool(null)
+    const activeId = currentIdRef.current
+    if (activeId) {
+      updateSessionMessages(activeId, (prev) => {
+        const last = prev[prev.length - 1]
+        return last && last.role === 'ai' && !last.content.trim() ? prev.slice(0, -1) : prev
+      })
+    }
+  }, [updateSessionMessages])
 
   const handleSend = useCallback(
     async (customText?: string, overrideHistory: ChatMessage[] | null = null) => {
       const baseText = typeof customText === 'string' ? customText.trim() : input.trim()
       const attachQuote = overrideHistory === null ? quotedSnippet : null
-      if ((!baseText && !attachQuote) || isLoading) return
+      const targetSessionId = currentIdRef.current
+      if ((!baseText && !attachQuote) || isLoading || !targetSessionId) return
 
       const text = attachQuote
         ? `> ${attachQuote}\n\n${baseText || 'Explain this passage.'}`
@@ -794,11 +919,16 @@ export default function LearningChat({
         persona: currentPersonaObj,
       }
       const newMessages = [...currentHistory, userMessage]
-      setMessages(newMessages)
+      updateSessionMessages(targetSessionId, newMessages)
       if (typeof customText !== 'string') setInput('')
       if (attachQuote) clearQuote()
       setIsLoading(true)
+      setActiveTool(null)
       setErrorMsg(null)
+
+      const controller = new AbortController()
+      abortControllerRef.current = controller
+      const signal = controller.signal
 
       try {
         const aiPlaceholder: ChatMessage = {
@@ -807,10 +937,7 @@ export default function LearningChat({
           model: selectedModel,
           persona: currentPersonaObj,
         }
-        setMessages([...newMessages, aiPlaceholder])
-
-        abortControllerRef.current = new AbortController()
-        const signal = abortControllerRef.current.signal
+        updateSessionMessages(targetSessionId, [...newMessages, aiPlaceholder])
 
         let currentPersona = currentPersonaObj.context
         if (
@@ -818,7 +945,7 @@ export default function LearningChat({
           (sectionStatus.emptySections.length > 0 || sectionStatus.completedSections.length > 0)
         ) {
           const topicName =
-            currentSession?.topicName || activeTopic?.topic?.name || 'this topic'
+            currentSession?.topicName || resolvedTopicName || 'this topic'
           currentPersona += `\n\n[STUDY SESSION CONTEXT]\nThe student is studying: "${topicName}".`
           if (sectionStatus.completedSections.length > 0) {
             currentPersona += `\nSections already covered in their guide (they have notes on these): ${sectionStatus.completedSections.join(', ')}.`
@@ -830,44 +957,85 @@ export default function LearningChat({
           }
         }
 
+        let streamedCitations: ChatCitation[] = []
+
         const fullText = (await chatApi.stream(
-          { message: text, context: currentPersona, history: currentHistory, model: selectedModel },
+          {
+            message: text,
+            context: currentPersona,
+            persona: personaId,
+            history: currentHistory,
+            model: selectedModel,
+          },
           (partialText: string) => {
-            setMessages((prev) => {
+            if (signal.aborted) return
+            if (partialText) setActiveTool(null)
+            updateSessionMessages(targetSessionId, (prev) => {
               const updated = [...prev]
+              const existing = updated[updated.length - 1]
               updated[updated.length - 1] = {
                 role: 'ai',
                 content: partialText,
                 model: selectedModel,
                 persona: currentPersonaObj,
+                ...(existing?.citations?.length ? { citations: existing.citations } : {}),
               }
               return updated
             })
           },
-          () => {},
+          (toolName: string) => {
+            if (!signal.aborted) setActiveTool(toolName)
+          },
           signal,
+          (cits) => {
+            if (signal.aborted) return
+            const seen = new Set(streamedCitations.map((c) => c.url))
+            for (const c of cits) {
+              if (c?.url && !seen.has(c.url)) {
+                seen.add(c.url)
+                streamedCitations = [...streamedCitations, c]
+              }
+            }
+            updateSessionMessages(targetSessionId, (prev) => {
+              const updated = [...prev]
+              const existing = updated[updated.length - 1]
+              if (existing?.role === 'ai') {
+                updated[updated.length - 1] = { ...existing, citations: streamedCitations }
+              }
+              return updated
+            })
+          },
         )) as string
 
-        setMessages((prev) => {
+        if (signal.aborted) return
+
+        updateSessionMessages(targetSessionId, (prev) => {
           const updated = [...prev]
+          const existing = updated[updated.length - 1]
+          const finalCits = streamedCitations.length > 0 ? streamedCitations : existing?.citations
           updated[updated.length - 1] = {
             role: 'ai',
             content: fullText,
             model: selectedModel,
             persona: currentPersonaObj,
+            ...(finalCits?.length ? { citations: finalCits } : {}),
           }
           return updated
         })
       } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') return
+        if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) return
         const msg = err instanceof Error ? err.message : 'Request failed'
         setErrorMsg(msg)
-        setMessages([
+        updateSessionMessages(targetSessionId, [
           ...newMessages,
           { role: 'ai', content: `Error: ${msg}. Please check your API key in Settings.` },
         ])
       } finally {
-        setIsLoading(false)
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null
+          setIsLoading(false)
+          setActiveTool(null)
+        }
       }
     },
     [
@@ -877,11 +1045,11 @@ export default function LearningChat({
       isLoading,
       messages,
       selectedModel,
-      setMessages,
+      updateSessionMessages,
       personaId,
       activePersonas,
       sectionStatus,
-      activeTopic,
+      resolvedTopicName,
       currentSession,
     ],
   )
@@ -915,17 +1083,19 @@ export default function LearningChat({
       const tagged: ChatSession = {
         ...session,
         name: `Study: ${activeTopic.topic.name}`,
+        persona: session.persona ?? personaIdRef.current,
         pillarId: topicCtx.pillarId,
         topicId: topicCtx.topicId,
         topicName: topicCtx.topicName,
       }
       sessionsRef.current = { ...sessionsRef.current, [currId]: tagged }
       setSessions((prev) => ({ ...prev, [currId]: tagged }))
+      lastSavedSnapshotsRef.current.set(currId, JSON.stringify(tagged))
       void Promise.resolve(chatApi.saveSession(tagged)).catch(() => null)
       return
     }
 
-    let s = makeSession(`Study: ${activeTopic.topic.name}`, topicCtx)
+    let s = makeSession(`Study: ${activeTopic.topic.name}`, topicCtx, personaIdRef.current)
     if (sessionsRef.current[s.id]) {
       s = { ...s, id: `${s.id}-${Object.keys(sessionsRef.current).length + 1}` }
     }
@@ -934,20 +1104,22 @@ export default function LearningChat({
     setSessions((prev) => ({ ...prev, [s.id]: s }))
     setCurrentId(s.id)
     saveCurrentId(storageScope, s.id)
+    lastSavedSnapshotsRef.current.set(s.id, JSON.stringify(s))
     void Promise.resolve(chatApi.saveSession(s)).catch(() => null)
   }, [isLoaded, activeTopic, storageScope])
 
-  // Handle activeTopic starters and section completion status
+  // Handle resolvedTopic starters and section completion status (works on topic reload too)
   useEffect(() => {
-    if (!activeTopic) {
+    if (!resolvedPillarId || !resolvedTopicId) {
+      setSectionStatus(null)
       setTimeout(() => setStarters(defaultStarters), 0)
       return
     }
 
-    const pillarSections = sectionsByPillar[activeTopic.pillar.id] || []
+    const pillarSections = sectionsByPillar[resolvedPillarId] || []
     if (pillarSections.length > 0) {
       Promise.resolve(
-        guideContentApi?.getForTopic?.(activeTopic.pillar.id, activeTopic.topic.id),
+        guideContentApi?.getForTopic?.(resolvedPillarId, resolvedTopicId),
       )
         .then((data: Record<string, { content?: string }> | null | undefined) => {
           const completed: string[] = []
@@ -973,9 +1145,9 @@ export default function LearningChat({
     }, 0)
     const activeSlug = effectiveKitSlug
     const params = new URLSearchParams({
-      pillarId: activeTopic.pillar.id,
-      topicId: activeTopic.topic.id,
-      topicName: activeTopic.topic.name,
+      pillarId: resolvedPillarId,
+      topicId: resolvedTopicId,
+      topicName: resolvedTopicName || resolvedTopicId,
       model: selectedModel,
     })
     Promise.resolve(
@@ -1001,13 +1173,18 @@ export default function LearningChat({
       active = false
       clearTimeout(loadingTimer)
     }
-  }, [activeTopic, selectedModel, sectionsByPillar, defaultStarters, effectiveKitSlug])
+  }, [
+    resolvedPillarId,
+    resolvedTopicId,
+    resolvedTopicName,
+    selectedModel,
+    sectionsByPillar,
+    defaultStarters,
+    effectiveKitSlug,
+  ])
 
   const handleStop = () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort()
-      setIsLoading(false)
-    }
+    abortActiveStream()
   }
 
   const handleRetry = (index: number) => {
@@ -1050,71 +1227,105 @@ export default function LearningChat({
   // ── Session management ──────────────────────────────────────────────────────
   const createSession = useCallback(
     (name?: string) => {
+      abortActiveStream()
+      flushPendingSessionSaves()
       onClearTopicOverride?.()
       activeTopicIdRef.current = undefined
-      const s = makeSession(name)
+      const s = makeSession(name, undefined, personaIdRef.current)
+      currentIdRef.current = s.id
       setSessions((prev) => ({ ...prev, [s.id]: s }))
       setCurrentId(s.id)
       setInput('')
       setErrorMsg(null)
-      chatApi.saveSession(s).catch(() => {})
+      lastSavedSnapshotsRef.current.set(s.id, JSON.stringify(s))
+      Promise.resolve(chatApi.saveSession(s)).catch(() => {})
       addToast({ type: 'info', message: `Started "${s.name}"` })
     },
-    [addToast, onClearTopicOverride],
+    [abortActiveStream, flushPendingSessionSaves, addToast, onClearTopicOverride],
   )
 
   const switchSession = useCallback(
     (id: string) => {
+      if (id === currentIdRef.current) return
+      abortActiveStream()
+      flushPendingSessionSaves()
       onClearTopicOverride?.()
       activeTopicIdRef.current = undefined
+      currentIdRef.current = id
       setCurrentId(id)
+      const target = sessionsRef.current[id]
+      setPersonaId(normalizePersonaId(target?.persona))
       setInput('')
       setErrorMsg(null)
     },
-    [onClearTopicOverride],
+    [abortActiveStream, flushPendingSessionSaves, onClearTopicOverride],
   )
+
+  const handleSelectPersona = useCallback((nextPersona: PersonaId) => {
+    setPersonaId(nextPersona)
+    const currId = currentIdRef.current
+    if (!currId) return
+    setSessions((prev) => {
+      const existing = prev[currId]
+      if (!existing) return prev
+      return { ...prev, [currId]: { ...existing, persona: nextPersona } }
+    })
+  }, [])
 
   const renameSession = useCallback((id: string, name: string) => {
     setSessions((prev) => {
       const existing = prev[id]
       if (!existing) return prev
       const nextSession = { ...existing, name }
-      chatApi.saveSession(nextSession).catch(() => {})
+      lastSavedSnapshotsRef.current.set(id, JSON.stringify(nextSession))
+      Promise.resolve(chatApi.saveSession(nextSession)).catch(() => {})
       return { ...prev, [id]: nextSession }
     })
   }, [])
 
   const deleteSession = useCallback(
     (id: string) => {
-      if (id === currentId) {
+      const pending = pendingSavesRef.current.get(id)
+      if (pending) {
+        clearTimeout(pending.timer)
+        pendingSavesRef.current.delete(id)
+      }
+      lastSavedSnapshotsRef.current.delete(id)
+      if (id === currentIdRef.current) {
+        abortActiveStream()
         onClearTopicOverride?.()
         activeTopicIdRef.current = undefined
       }
-      chatApi
-        .deleteSession(id)
-        .catch((err: unknown) => console.error('Failed to delete session', err))
+      Promise.resolve(chatApi.deleteSession(id)).catch((err: unknown) =>
+        console.error('Failed to delete session', err),
+      )
       setSessions((prev) => {
         const next = { ...prev }
         delete next[id]
-        if (id === currentId) {
+        if (id === currentIdRef.current) {
           const remaining = Object.keys(next).sort(
             (a, b) =>
               new Date(next[b]?.createdAt ?? 0).getTime() -
               new Date(next[a]?.createdAt ?? 0).getTime(),
           )
           if (remaining.length > 0) {
-            setCurrentId(remaining[0])
+            const nextId = remaining[0]
+            currentIdRef.current = nextId
+            setCurrentId(nextId)
+            setPersonaId(normalizePersonaId(next[nextId]?.persona))
           } else {
-            const fresh = makeSession()
+            const fresh = makeSession(undefined, undefined, personaIdRef.current)
             next[fresh.id] = fresh
+            currentIdRef.current = fresh.id
             setCurrentId(fresh.id)
-            chatApi.saveSession(fresh).catch(() => {})
+            lastSavedSnapshotsRef.current.set(fresh.id, JSON.stringify(fresh))
+            Promise.resolve(chatApi.saveSession(fresh)).catch(() => {})
           }
         }
         return next
       })
     },
-    [currentId, onClearTopicOverride],
+    [abortActiveStream, onClearTopicOverride],
   )
 
   const [showActionsMenu, setShowActionsMenu] = useState(false)
@@ -1168,7 +1379,7 @@ export default function LearningChat({
           <PersonaPicker
             personas={activePersonas}
             activeId={personaId}
-            onSelect={setPersonaId}
+            onSelect={handleSelectPersona}
           />
           {messages.length > 0 && (
             <span className="hide-on-mobile shrink-0 rounded-full border border-[var(--color-line)] bg-[var(--color-surface-low)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--color-ink-faint)] tabular-nums">
@@ -1245,6 +1456,7 @@ export default function LearningChat({
                         pillarId: currentSession.pillarId,
                         topicId: currentSession.topicId,
                         topicName: currentSession.topicName || '',
+                        kitSlug: effectiveKitSlug ?? null,
                       }
                     : null,
                 )
@@ -1335,8 +1547,8 @@ export default function LearningChat({
                 </h2>
                 <p className="mt-0.5 text-[13.5px] text-[var(--color-ink-muted)]">
                   {apiKeyConfigured
-                    ? activeTopic?.topic?.name
-                      ? `Focused session on ${activeTopic.topic.name}.`
+                    ? resolvedTopicName
+                      ? `Focused session on ${resolvedTopicName}.`
                       : 'Ask a question, test an idea, or synthesize Guide notes.'
                     : 'Add your API key in Settings to study with Kit.'}
                 </p>
@@ -1427,6 +1639,16 @@ export default function LearningChat({
                     )}
                   </div>
 
+                  {streamingThis && activeTool && (
+                    <div
+                      data-testid="learning-chat-tool-status"
+                      className="mb-2 inline-flex items-center gap-1.5 rounded-md border border-[var(--color-line)] bg-[var(--color-surface-low)] px-2.5 py-1 text-[11.5px] text-[var(--color-ink-muted)]"
+                    >
+                      <Loader2 size={12} className="animate-spin text-[var(--color-brand)]" />
+                      <span>{activeTool}</span>
+                    </div>
+                  )}
+
                   {streamingThis && !msg.content ? (
                     <div className="flex flex-col gap-2 py-1">
                       <Skeleton style={{ width: '88%', height: 15 }} />
@@ -1436,6 +1658,26 @@ export default function LearningChat({
                   ) : (
                     <div className="learning-message-text text-[15.5px] leading-[1.72] text-[var(--color-ink)]">
                       <MdContent text={msg.content} />
+                    </div>
+                  )}
+
+                  {msg.citations && msg.citations.length > 0 && (
+                    <div
+                      data-testid="learning-chat-citations"
+                      className="mt-2.5 flex flex-wrap gap-1.5 border-t border-[var(--color-line)] pt-2"
+                    >
+                      {msg.citations.map((cit) => (
+                        <a
+                          key={cit.url}
+                          href={cit.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--color-line-strong)] bg-[var(--color-surface-low)] px-2 py-0.5 text-[11.5px] text-[var(--color-ink-muted)] transition-colors hover:text-[var(--color-ink)]"
+                        >
+                          <ExternalLink size={11} className="shrink-0" />
+                          <span className="truncate">{cit.title || cit.url}</span>
+                        </a>
+                      ))}
                     </div>
                   )}
 

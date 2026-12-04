@@ -142,7 +142,17 @@ export default function BlueprintShell({
   const [showReviewModal, setShowReviewModal] = useState(false)
   const [generatedCards, setGeneratedCards] = useState<GeneratedFlashcardDraft[]>([])
   const [isGeneratingCards, setIsGeneratingCards] = useState(false)
-  const [pendingHighlightIdForCard, setPendingHighlightIdForCard] = useState<string | null>(null)
+  const [pendingHighlightLink, setPendingHighlightLink] = useState<
+    | { mode: 'existing'; highlightId: string }
+    | {
+        mode: 'create'
+        sectionId: string
+        quote: string
+        prefix: string
+        suffix: string
+      }
+    | null
+  >(null)
   const userInteractedContextRef = useRef<string>('')
   const contextKeyRef = useRef(contextKey)
   contextKeyRef.current = contextKey
@@ -213,10 +223,10 @@ export default function BlueprintShell({
   }, [fetchContent, prefix, kitSlug])
 
   // Load 3-ink textbook highlights for the active topic
-  useEffect(() => {
+  const loadTopicHighlights = useCallback(() => {
     if (!pillarId || !topicId) {
       setHighlights([])
-      return
+      return () => {}
     }
     let active = true
     Promise.resolve(guideContentApi?.listHighlights?.(pillarId, topicId))
@@ -229,7 +239,22 @@ export default function BlueprintShell({
     return () => {
       active = false
     }
-  }, [pillarId, topicId, prefix, kitSlug])
+  }, [pillarId, topicId])
+
+  useEffect(() => {
+    const cancel = loadTopicHighlights()
+    const onExternalUpdate = (e: Event) => {
+      const source = (e as CustomEvent<{ source?: string }>).detail?.source
+      if (source !== 'blueprint') {
+        loadTopicHighlights()
+      }
+    }
+    window.addEventListener('guide-highlights-updated', onExternalUpdate)
+    return () => {
+      cancel()
+      window.removeEventListener('guide-highlights-updated', onExternalUpdate)
+    }
+  }, [loadTopicHighlights, prefix, kitSlug])
 
   // Load fallback dogears if not controlled by GuidePage
   useEffect(() => {
@@ -340,19 +365,103 @@ export default function BlueprintShell({
         .then((saved) => {
           if (saved?.id) {
             setHighlights((prev) => prev.map((h) => (h.id === tempId ? saved : h)))
+            window.dispatchEvent(
+              new CustomEvent('guide-highlights-updated', { detail: { source: 'blueprint' } }),
+            )
+          } else {
+            setHighlights((prev) => prev.filter((h) => h.id !== tempId))
+            addToast({ type: 'error', message: 'Could not save highlight' })
           }
         })
-        .catch(() => null)
+        .catch((err) => {
+          setHighlights((prev) => prev.filter((h) => h.id !== tempId))
+          addToast({
+            type: 'error',
+            message: err instanceof Error ? err.message : 'Could not save highlight',
+          })
+        })
     },
-    [pillarId, topicId],
+    [pillarId, topicId, addToast],
   )
 
-  const handleRemoveHighlight = useCallback((id: string) => {
-    setHighlights((prev) => prev.filter((h) => h.id !== id))
-    if (!id.startsWith('temp-')) {
-      void Promise.resolve(guideContentApi?.deleteHighlight?.(id)).catch(() => null)
-    }
-  }, [])
+  const handleUpdateHighlight = useCallback(
+    (id: string, patch: { color?: HighlightColor; note?: string }) => {
+      let previous: GuideHighlightItem | undefined
+      setHighlights((prev) => {
+        previous = prev.find((h) => h.id === id)
+        return prev.map((h) => (h.id === id ? { ...h, ...patch } : h))
+      })
+      if (id.startsWith('temp-')) return
+      void Promise.resolve(guideContentApi?.updateHighlight?.(id, patch))
+        .then((updated) => {
+          if (updated) {
+            setHighlights((prev) =>
+              prev.map((h) =>
+                h.id === id
+                  ? {
+                      ...h,
+                      color: updated.color ?? h.color,
+                      note: updated.note ?? h.note,
+                      cardId: updated.cardId !== undefined ? updated.cardId : h.cardId,
+                      updatedAt: updated.updatedAt ?? h.updatedAt,
+                    }
+                  : h,
+              ),
+            )
+            window.dispatchEvent(
+              new CustomEvent('guide-highlights-updated', { detail: { source: 'blueprint' } }),
+            )
+          }
+        })
+        .catch((err) => {
+          if (previous) {
+            const restore = previous
+            setHighlights((prev) => prev.map((h) => (h.id === id ? restore : h)))
+          }
+          addToast({
+            type: 'error',
+            message: err instanceof Error ? err.message : 'Could not update highlight',
+          })
+        })
+    },
+    [addToast],
+  )
+
+  const handleRemoveHighlight = useCallback(
+    (id: string) => {
+      let removed: GuideHighlightItem | undefined
+      let removedIdx = -1
+      setHighlights((prev) => {
+        removedIdx = prev.findIndex((h) => h.id === id)
+        removed = removedIdx >= 0 ? prev[removedIdx] : undefined
+        return prev.filter((h) => h.id !== id)
+      })
+      if (!id.startsWith('temp-')) {
+        void Promise.resolve(guideContentApi?.deleteHighlight?.(id))
+          .then(() => {
+            window.dispatchEvent(
+              new CustomEvent('guide-highlights-updated', { detail: { source: 'blueprint' } }),
+            )
+          })
+          .catch((err) => {
+            if (removed) {
+              const item = removed
+              setHighlights((prev) => {
+                if (prev.some((h) => h.id === id)) return prev
+                const next = [...prev]
+                next.splice(Math.max(0, Math.min(removedIdx, next.length)), 0, item)
+                return next
+              })
+            }
+            addToast({
+              type: 'error',
+              message: err instanceof Error ? err.message : 'Could not remove highlight',
+            })
+          })
+      }
+    },
+    [addToast],
+  )
 
   const handleAskKit = useCallback(
     (quote: string) => {
@@ -381,34 +490,20 @@ export default function BlueprintShell({
       const clipped = quote.length > 88 ? `${quote.slice(0, 85)}…` : quote
       const frontPrompt = `Explain in ${topic?.name || 'this topic'} (${sectionName}): “${clipped}”`
 
-      let linkedHighlightId: string | null =
+      const existingId =
         ctx?.highlightId && !ctx.highlightId.startsWith('temp-') ? ctx.highlightId : null
 
-      if (!linkedHighlightId && pillarId && topicId && guideContentApi?.createHighlight) {
-        try {
-          const saved = await Promise.resolve(
-            guideContentApi.createHighlight({
-              pillarId,
-              topicId,
+      setPendingHighlightLink(
+        existingId
+          ? { mode: 'existing', highlightId: existingId }
+          : {
+              mode: 'create',
               sectionId,
               quote,
               prefix: ctx?.prefix ?? '',
               suffix: ctx?.suffix ?? '',
-              color: 'amber',
-            }),
-          )
-          if (saved?.id) {
-            linkedHighlightId = saved.id
-            setHighlights((prev) =>
-              prev.some((h) => h.id === saved.id) ? prev : [...prev, saved],
-            )
-          }
-        } catch {
-          // Proceed with review modal even if highlight persistence fails
-        }
-      }
-
-      setPendingHighlightIdForCard(linkedHighlightId)
+            },
+      )
       setGeneratedCards([
         {
           front: frontPrompt,
@@ -818,19 +913,66 @@ export default function BlueprintShell({
         open={showReviewModal}
         onClose={() => {
           setShowReviewModal(false)
-          setPendingHighlightIdForCard(null)
+          setPendingHighlightLink(null)
         }}
         onSaved={(createdIds) => {
           const cardId = createdIds[0]
-          if (cardId && pendingHighlightIdForCard) {
+          const link = pendingHighlightLink
+          setPendingHighlightLink(null)
+          if (!cardId || !link) return
+
+          if (link.mode === 'existing') {
             setHighlights((prev) =>
-              prev.map((h) => (h.id === pendingHighlightIdForCard ? { ...h, cardId } : h)),
+              prev.map((h) => (h.id === link.highlightId ? { ...h, cardId } : h)),
             )
             void Promise.resolve(
-              guideContentApi?.updateHighlight?.(pendingHighlightIdForCard, { cardId }),
-            ).catch(() => null)
+              guideContentApi?.updateHighlight?.(link.highlightId, { cardId }),
+            )
+              .then(() => {
+                window.dispatchEvent(
+                  new CustomEvent('guide-highlights-updated', {
+                    detail: { source: 'blueprint' },
+                  }),
+                )
+              })
+              .catch((err) => {
+                addToast({
+                  type: 'error',
+                  message: err instanceof Error ? err.message : 'Failed to link highlight to card',
+                })
+              })
+          } else if (pillarId && topicId && guideContentApi?.createHighlight) {
+            void Promise.resolve(
+              guideContentApi.createHighlight({
+                pillarId,
+                topicId,
+                sectionId: link.sectionId,
+                quote: link.quote,
+                prefix: link.prefix,
+                suffix: link.suffix,
+                color: 'amber',
+                cardId,
+              }),
+            )
+              .then((saved) => {
+                if (saved?.id) {
+                  setHighlights((prev) =>
+                    prev.some((h) => h.id === saved.id) ? prev : [...prev, saved],
+                  )
+                  window.dispatchEvent(
+                    new CustomEvent('guide-highlights-updated', {
+                      detail: { source: 'blueprint' },
+                    }),
+                  )
+                }
+              })
+              .catch((err) => {
+                addToast({
+                  type: 'error',
+                  message: err instanceof Error ? err.message : 'Card saved, but highlight failed',
+                })
+              })
           }
-          setPendingHighlightIdForCard(null)
         }}
         cards={generatedCards}
         topicName={topic.name}
@@ -1011,6 +1153,7 @@ export default function BlueprintShell({
                                 suffixText,
                               )
                             }
+                            onUpdateHighlight={handleUpdateHighlight}
                             onRemoveHighlight={handleRemoveHighlight}
                             onAskKit={handleAskKit}
                             onMakeCard={(quote, ctx) => {

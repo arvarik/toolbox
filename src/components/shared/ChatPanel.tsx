@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
-import { X, Copy, Check, RotateCcw } from 'lucide-react'
+import { X, Copy, Check, RotateCcw, Loader2, ExternalLink } from 'lucide-react'
 import MarkdownRenderer from './MarkdownRenderer'
 import { InvitingComposer, KitAvatar } from '../ui'
 import useAppStore from '../../stores/appStore'
@@ -9,12 +9,13 @@ import useKitStore, {
   useActiveKit,
 } from '../../stores/useKitStore'
 import useIsMobile from '../../hooks/useIsMobile'
-import { chatApi } from '../../utils/api'
+import { chatApi, type ChatCitation } from '../../utils/api'
 import Skeleton from './Skeleton'
 
 export interface ChatPanelMessage {
   role: 'user' | 'ai'
   content: string
+  citations?: ChatCitation[]
 }
 
 export interface ChatPanelProps {
@@ -162,12 +163,16 @@ function CopyButton({ text }: { text: string }) {
 interface ChatPanelContentProps extends ChatPanelProps {
   storageKey: string
   kitName: string | null
+  isCustomKit: boolean
+  kitStarterPrompts: string[]
 }
 
 function ChatPanelContent({
   page,
   storageKey,
   kitName,
+  isCustomKit,
+  kitStarterPrompts,
   title = 'Ask AI',
   placeholder = 'Ask a question...',
   initialMessages = [],
@@ -196,6 +201,7 @@ function ChatPanelContent({
   const [input, setInput] = useState('')
   const [quotedSnippet, setQuotedSnippet] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
+  const [activeTool, setActiveTool] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
@@ -307,6 +313,7 @@ function ChatPanelContent({
 
       abortControllerRef.current = new AbortController()
       const signal = abortControllerRef.current.signal
+      let streamedCitations: ChatCitation[] = []
 
       const fullText = await chatApi.stream(
         {
@@ -316,19 +323,51 @@ function ChatPanelContent({
           model: selectedModel,
         },
         (partialText) => {
+          if (partialText) setActiveTool(null)
           setMessages((prev) => {
             const updated = [...prev]
-            updated[updated.length - 1] = { role: 'ai', content: partialText }
+            const existing = updated[updated.length - 1]
+            updated[updated.length - 1] = {
+              role: 'ai',
+              content: partialText,
+              ...(existing?.citations?.length ? { citations: existing.citations } : {}),
+            }
             return updated
           })
         },
-        null,
+        (toolName) => {
+          if (!signal.aborted) setActiveTool(toolName)
+        },
         signal,
+        (cits) => {
+          if (signal.aborted) return
+          const seen = new Set(streamedCitations.map((c) => c.url))
+          for (const c of cits) {
+            if (c?.url && !seen.has(c.url)) {
+              seen.add(c.url)
+              streamedCitations = [...streamedCitations, c]
+            }
+          }
+          setMessages((prev) => {
+            const updated = [...prev]
+            const existing = updated[updated.length - 1]
+            if (existing?.role === 'ai') {
+              updated[updated.length - 1] = { ...existing, citations: streamedCitations }
+            }
+            return updated
+          })
+        },
       )
 
       setMessages((prev) => {
         const updated = [...prev]
-        updated[updated.length - 1] = { role: 'ai', content: fullText }
+        const existing = updated[updated.length - 1]
+        const finalCits = streamedCitations.length > 0 ? streamedCitations : existing?.citations
+        updated[updated.length - 1] = {
+          role: 'ai',
+          content: fullText,
+          ...(finalCits?.length ? { citations: finalCits } : {}),
+        }
         return updated
       })
     } catch (err) {
@@ -344,6 +383,7 @@ function ChatPanelContent({
       ])
     } finally {
       setIsLoading(false)
+      setActiveTool(null)
     }
   }
 
@@ -393,6 +433,7 @@ function ChatPanelContent({
     if (abortControllerRef.current) {
       abortControllerRef.current.abort()
       setIsLoading(false)
+      setActiveTool(null)
       setMessages((prev) => {
         const last = prev[prev.length - 1]
         return last && last.role === 'ai' && !last.content ? prev.slice(0, -1) : prev
@@ -464,12 +505,29 @@ function ChatPanelContent({
   if (!isOpen) return null
 
   const starterPrompts = (() => {
+    if (isCustomKit) {
+      if (page === 'builder' && canvasNodes.length > 0) {
+        return [
+          'Verify this design for weak links',
+          'Suggest structural improvements',
+          `How should these ${canvasNodes.length} nodes connect?`,
+        ]
+      }
+      if (kitStarterPrompts.length > 0) {
+        return kitStarterPrompts.slice(0, 3)
+      }
+      const subject = kitName || 'this Kit'
+      return [
+        `Explain the core concepts in ${subject}`,
+        `Quiz me on key ideas in ${subject}`,
+        `Summarize important tradeoffs in ${subject}`,
+      ]
+    }
     if (page === 'guide') {
       return [
         'Explain the CAP Theorem with real examples',
         'How does consistent hashing work?',
         'Compare message queues: Kafka vs RabbitMQ vs SQS',
-        'What is the difference between horizontal and vertical scaling?',
       ]
     }
     if (page === 'builder') {
@@ -478,7 +536,6 @@ function ChatPanelContent({
           'Verify my architecture for single points of failure',
           'Suggest improvements for scalability',
           `What protocols should connect my ${canvasNodes.length} components?`,
-          'Estimate the throughput of this design',
         ]
       }
       return [
@@ -490,7 +547,6 @@ function ChatPanelContent({
     return [
       'Generate 5 flashcards about database sharding',
       'Quiz me on system design fundamentals',
-      'Explain spaced repetition benefits',
       'Create cards for microservices patterns',
     ]
   })()
@@ -621,6 +677,15 @@ function ChatPanelContent({
                 <div className="chat-message-avatar user">U</div>
               )}
               <div className={showSkeleton ? 'chat-message-content w-full' : 'chat-message-content'}>
+                {msg.role === 'ai' && isLast && isLoading && activeTool && (
+                  <div
+                    data-testid="chat-tool-status"
+                    className="mb-1.5 inline-flex items-center gap-1.5 rounded-md border border-[var(--color-line)] bg-[var(--color-surface-low)] px-2 py-0.5 text-[11.5px] text-[var(--color-ink-muted)]"
+                  >
+                    <Loader2 size={11} className="animate-spin text-[var(--color-brand)]" />
+                    <span>{activeTool}</span>
+                  </div>
+                )}
                 {showSkeleton ? (
                   <div className="flex flex-col gap-2" data-testid="chat-loading">
                     <Skeleton style={{ width: '90%', height: 16 }} />
@@ -630,6 +695,25 @@ function ChatPanelContent({
                 ) : (
                   <div className="chat-message-text">
                     <MarkdownRenderer content={msg.content} />
+                  </div>
+                )}
+                {msg.role === 'ai' && msg.citations && msg.citations.length > 0 && (
+                  <div
+                    data-testid="chat-citations"
+                    className="mt-2 flex flex-wrap gap-1.5 border-t border-[var(--color-line)] pt-2"
+                  >
+                    {msg.citations.map((cit) => (
+                      <a
+                        key={cit.url}
+                        href={cit.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--color-line-strong)] bg-[var(--color-surface-low)] px-2 py-0.5 text-[11px] text-[var(--color-ink-muted)] transition-colors hover:text-[var(--color-ink)]"
+                      >
+                        <ExternalLink size={10} className="shrink-0" />
+                        <span className="truncate">{cit.title || cit.url}</span>
+                      </a>
+                    ))}
                   </div>
                 )}
                 {msg.role === 'ai' && Boolean(msg.content) && !showSkeleton && (
@@ -693,17 +777,18 @@ function ChatPanelContent({
 
 export default function ChatPanel(props: ChatPanelProps) {
   const activeKitSlug = useKitStore((s) => s.activeKitSlug)
-  const { kit } = useActiveKit()
+  const { kit, tutor } = useActiveKit()
   const effectiveKitSlug =
     extractKitSlugFromPathname(window.location.pathname) || activeKitSlug
   const storageKey = effectiveKitSlug ? `${effectiveKitSlug}:${props.page}` : props.page
   const isCustomKit = Boolean(
-    effectiveKitSlug &&
-      effectiveKitSlug !== 'system-design' &&
-      kit &&
-      (kit as { slug?: string }).slug !== 'system-design',
+    (effectiveKitSlug && effectiveKitSlug !== 'system-design') ||
+      (kit && (kit as { slug?: string }).slug && (kit as { slug?: string }).slug !== 'system-design'),
   )
   const kitName = isCustomKit && kit ? kit.name : null
+  const kitStarterPrompts = Array.isArray(tutor?.starterPrompts)
+    ? tutor.starterPrompts
+    : []
 
   return (
     <ChatPanelContent
@@ -711,6 +796,8 @@ export default function ChatPanel(props: ChatPanelProps) {
       {...props}
       storageKey={storageKey}
       kitName={kitName}
+      isCustomKit={isCustomKit}
+      kitStarterPrompts={kitStarterPrompts}
     />
   )
 }

@@ -274,6 +274,12 @@ export default function NewKitStudioPage() {
       const nextEdges = prev.graph.edges.filter(
         (e) => validNodeIds.has(e.from) && validNodeIds.has(e.to),
       );
+      const nextTracks = prev.graph.tracks
+        .map((tr) => ({
+          ...tr,
+          targets: tr.targets.filter((tid) => validNodeIds.has(tid)),
+        }))
+        .filter((tr) => tr.targets.length > 0);
       return {
         ...prev,
         pillars: nextPillars,
@@ -281,6 +287,7 @@ export default function NewKitStudioPage() {
           ...prev.graph,
           nodes: nextNodes,
           edges: nextEdges,
+          tracks: nextTracks,
         },
       };
     });
