@@ -108,6 +108,44 @@ router.get(
     const likePattern = escapeLikePattern(trimmed);
     const k = kitId ?? null;
 
+    const kitRows = db
+      .prepare("SELECT id, slug, name, skeleton_json FROM kits WHERE ownerId = ?")
+      .all(scope.ownerId) as Array<{
+      id: string;
+      slug: string;
+      name: string;
+      skeleton_json: string;
+    }>;
+    const kitMetaById = new Map<
+      string,
+      { slug: string; name: string; canvas: "none" | "concept" | "architecture" }
+    >();
+    for (const r of kitRows) {
+      let canvas: "none" | "concept" | "architecture" = "architecture";
+      try {
+        const parsed = JSON.parse(r.skeleton_json) as {
+          capabilities?: { canvas?: string };
+        };
+        const c = parsed?.capabilities?.canvas;
+        if (c === "none" || c === "concept" || c === "architecture") {
+          canvas = c;
+        }
+      } catch {
+        // Use default canvas capability when skeleton JSON is malformed
+      }
+      kitMetaById.set(r.id, { slug: r.slug, name: r.name, canvas });
+    }
+
+    const withKitMeta = (row: Record<string, unknown>, rawKitIdVal: unknown) => {
+      const resolvedKitId = typeof rawKitIdVal === "string" && rawKitIdVal ? rawKitIdVal : undefined;
+      const meta = resolvedKitId ? kitMetaById.get(resolvedKitId) : undefined;
+      return {
+        ...row,
+        ...(resolvedKitId ? { kit_id: resolvedKitId } : {}),
+        ...(meta ? { kit_slug: meta.slug } : {}),
+      };
+    };
+
     // Hydrate hybrid flashcard hits first, then supplement with substring LIKE matches
     const cardIdsFromHybrid = chunks
       .filter((c) => c.kind === "flashcard")
@@ -118,9 +156,10 @@ router.get(
       const ph = cardIdsFromHybrid.map(() => "?").join(", ");
       const rows = db
         .prepare(
-          `SELECT id, deck_id, front, back, state
-           FROM flashcards
-           WHERE ownerId = ? AND id IN (${ph})`,
+          `SELECT f.id, f.deck_id, f.front, f.back, f.state, d.name AS deck_name, d.kit_id
+           FROM flashcards f
+           LEFT JOIN decks d ON d.id = f.deck_id AND d.ownerId = f.ownerId
+           WHERE f.ownerId = ? AND f.id IN (${ph})`,
         )
         .all(scope.ownerId, ...cardIdsFromHybrid) as Array<
         Record<string, unknown>
@@ -128,13 +167,16 @@ router.get(
       const byId = new Map(rows.map((r) => [String(r.id), r]));
       for (const id of cardIdsFromHybrid) {
         const row = byId.get(id);
-        if (row) flashcardsMap.set(id, row);
+        if (row) {
+          const { kit_id: rawK, ...rest } = row;
+          flashcardsMap.set(id, withKitMeta(rest, rawK));
+        }
       }
     }
 
     const likeCards = db
       .prepare(
-        `SELECT f.id, f.deck_id, f.front, f.back, f.state
+        `SELECT f.id, f.deck_id, f.front, f.back, f.state, d.name AS deck_name, d.kit_id
          FROM flashcards f
          LEFT JOIN decks d ON d.id = f.deck_id AND d.ownerId = f.ownerId
          WHERE f.ownerId = ? AND (? IS NULL OR d.kit_id = ?)
@@ -148,7 +190,8 @@ router.get(
     for (const c of likeCards) {
       const id = String(c.id);
       if (!flashcardsMap.has(id) && flashcardsMap.size < 10) {
-        flashcardsMap.set(id, c);
+        const { kit_id: rawK, ...rest } = c;
+        flashcardsMap.set(id, withKitMeta(rest, rawK));
       }
     }
 
@@ -194,12 +237,15 @@ router.get(
       const bySlot = new Map(
         guideRows.map((r) => [
           `${r.kit_id}:${r.pillar_id}:${r.topic_id}:${r.section_id}`,
-          {
-            pillar_id: r.pillar_id,
-            topic_id: r.topic_id,
-            section_id: r.section_id,
-            content: r.content,
-          },
+          withKitMeta(
+            {
+              pillar_id: r.pillar_id,
+              topic_id: r.topic_id,
+              section_id: r.section_id,
+              content: r.content,
+            },
+            r.kit_id,
+          ),
         ]),
       );
       for (const ref of guideRefs) {
@@ -224,40 +270,106 @@ router.get(
     for (const g of likeGuides) {
       const key = `${g.kit_id}:${g.pillar_id}:${g.topic_id}:${g.section_id}`;
       if (!guideMap.has(key) && guideMap.size < 10) {
-        guideMap.set(key, {
-          pillar_id: g.pillar_id,
-          topic_id: g.topic_id,
-          section_id: g.section_id,
-          content: g.content,
-        });
+        guideMap.set(
+          key,
+          withKitMeta(
+            {
+              pillar_id: g.pillar_id,
+              topic_id: g.topic_id,
+              section_id: g.section_id,
+              content: g.content,
+            },
+            g.kit_id,
+          ),
+        );
       }
     }
 
-    const boards = db
+    const boardRows = db
       .prepare(
-        `SELECT id, name
+        `SELECT id, kit_id, name
          FROM boards
          WHERE ownerId = ? AND (? IS NULL OR kit_id = ?) AND name LIKE ? ESCAPE '\\'
          LIMIT 10`,
       )
-      .all(scope.ownerId, k, k, likePattern);
+      .all(scope.ownerId, k, k, likePattern) as Array<{
+      id: string;
+      kit_id: string;
+      name: string;
+    }>;
+    const boards = boardRows.map((b) => {
+      const meta = kitMetaById.get(b.kit_id);
+      return {
+        id: b.id,
+        name: b.name,
+        kit_id: b.kit_id,
+        ...(meta ? { kit_slug: meta.slug, kit_canvas: meta.canvas } : {}),
+      };
+    });
 
-    const decks = db
+    const deckRows = db
       .prepare(
-        `SELECT id, name, description, tags
+        `SELECT id, kit_id, name, description, tags
          FROM decks
          WHERE ownerId = ? AND (? IS NULL OR kit_id = ?)
            AND (name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')
          LIMIT 10`,
       )
-      .all(scope.ownerId, k, k, likePattern, likePattern, likePattern);
+      .all(scope.ownerId, k, k, likePattern, likePattern, likePattern) as Array<{
+      id: string;
+      kit_id: string;
+      name: string;
+      description: string | null;
+      tags: string | null;
+    }>;
+    const decks = deckRows.map((d) =>
+      withKitMeta(
+        {
+          id: d.id,
+          name: d.name,
+          description: d.description,
+          tags: d.tags,
+        },
+        d.kit_id,
+      ),
+    );
+
+    const sourceChunkIds = chunks
+      .filter((c) => c.kind === "source_chunk")
+      .map((c) => c.sourceRefId);
+    const sourceIdByChunkId = new Map<string, string>();
+    if (sourceChunkIds.length > 0) {
+      const ph = sourceChunkIds.map(() => "?").join(", ");
+      const srcRows = db
+        .prepare(
+          `SELECT id, source_id FROM kit_source_chunks WHERE ownerId = ? AND id IN (${ph})`,
+        )
+        .all(scope.ownerId, ...sourceChunkIds) as Array<{
+        id: string;
+        source_id: string;
+      }>;
+      for (const sr of srcRows) {
+        sourceIdByChunkId.set(sr.id, sr.source_id);
+      }
+    }
+
+    const enrichedChunks = chunks.map((c) => {
+      const meta = kitMetaById.get(c.kitId);
+      return {
+        ...c,
+        ...(meta ? { kitSlug: meta.slug, kitName: meta.name } : {}),
+        ...(c.kind === "source_chunk"
+          ? { sourceId: sourceIdByChunkId.get(c.sourceRefId) ?? null }
+          : {}),
+      };
+    });
 
     res.json({
       flashcards: [...flashcardsMap.values()],
       guideContent: [...guideMap.values()],
       boards,
       decks,
-      chunks,
+      chunks: enrichedChunks,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

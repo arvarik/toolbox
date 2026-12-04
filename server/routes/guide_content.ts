@@ -229,14 +229,23 @@ router.get("/highlights", (req, res) => {
                ORDER BY created_at ASC`,
             )
             .all(scope.ownerId, kit.id, pillarId) as Array<Record<string, unknown>>)
-        : (db
-            .prepare(
-              `SELECT id, pillar_id, topic_id, section_id, quote, prefix, suffix, color, note, card_id, created_at, updated_at
-               FROM guide_highlights
-               WHERE ownerId = ? AND kit_id = ?
-               ORDER BY created_at DESC`,
-            )
-            .all(scope.ownerId, kit.id) as Array<Record<string, unknown>>);
+        : topicId
+          ? (db
+              .prepare(
+                `SELECT id, pillar_id, topic_id, section_id, quote, prefix, suffix, color, note, card_id, created_at, updated_at
+                 FROM guide_highlights
+                 WHERE ownerId = ? AND kit_id = ? AND topic_id = ?
+                 ORDER BY created_at ASC`,
+              )
+              .all(scope.ownerId, kit.id, topicId) as Array<Record<string, unknown>>)
+          : (db
+              .prepare(
+                `SELECT id, pillar_id, topic_id, section_id, quote, prefix, suffix, color, note, card_id, created_at, updated_at
+                 FROM guide_highlights
+                 WHERE ownerId = ? AND kit_id = ?
+                 ORDER BY created_at DESC`,
+              )
+              .all(scope.ownerId, kit.id) as Array<Record<string, unknown>>);
 
   res.json(
     rows.map((r) => ({

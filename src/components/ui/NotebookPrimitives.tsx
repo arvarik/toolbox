@@ -7,6 +7,7 @@ import {
 } from 'react'
 import {
   Check,
+  Edit3,
   Layers,
   MessageSquare,
   Plus,
@@ -120,9 +121,9 @@ export function NotebookSheet({
    ═══════════════════════════════════════════════════════════════════════════ */
 
 const INK_SWATCHES: Array<{ color: HighlightColor; label: string; dotBg: string }> = [
-  { color: 'amber', label: 'Key idea (Amber)', dotBg: '#f0a429' },
-  { color: 'sage', label: 'Formula / Example (Sage)', dotBg: '#6fbf94' },
-  { color: 'coral', label: 'Question / Revisit (Coral)', dotBg: '#f08c82' },
+  { color: 'amber', label: 'Key idea (Amber)', dotBg: 'var(--color-brand)' },
+  { color: 'sage', label: 'Formula / Example (Sage)', dotBg: 'var(--color-ok)' },
+  { color: 'coral', label: 'Question / Revisit (Coral)', dotBg: 'var(--color-err)' },
 ]
 
 function findBestQuoteMatch(
@@ -428,6 +429,7 @@ export function HighlightableProse({
   contentKey,
   highlights,
   onAddHighlight,
+  onUpdateHighlight,
   onRemoveHighlight,
   onAskKit,
   onMakeCard,
@@ -437,6 +439,7 @@ export function HighlightableProse({
   contentKey?: string
   highlights: TextbookHighlight[]
   onAddHighlight: (quote: string, color: HighlightColor, prefix?: string, suffix?: string) => void
+  onUpdateHighlight?: (id: string, patch: { color?: HighlightColor; note?: string }) => void
   onRemoveHighlight?: (id: string) => void
   onAskKit?: (quote: string) => void
   onMakeCard?: (
@@ -455,6 +458,9 @@ export function HighlightableProse({
     x: number
     y: number
   } | null>(null)
+  const [editingHighlightId, setEditingHighlightId] = useState<string | null>(null)
+  const [editNoteDraft, setEditNoteDraft] = useState('')
+  const [editColorDraft, setEditColorDraft] = useState<HighlightColor>('amber')
   const hasSelectionRef = useRef(false)
   hasSelectionRef.current = selection !== null
   const toolbarInteractingRef = useRef(false)
@@ -655,6 +661,37 @@ export function HighlightableProse({
     setSelection(null)
   }
 
+  const editingHighlight = editingHighlightId
+    ? highlights.find((h) => h.id === editingHighlightId) ?? null
+    : null
+
+  const openHighlightEditor = (h: TextbookHighlight) => {
+    if (!onUpdateHighlight || h.id.startsWith('temp-')) return
+    setEditingHighlightId(h.id)
+    setEditNoteDraft(h.note ?? '')
+    setEditColorDraft(h.color)
+  }
+
+  const saveHighlightEdit = () => {
+    if (!editingHighlight || !onUpdateHighlight) return
+    onUpdateHighlight(editingHighlight.id, {
+      color: editColorDraft,
+      note: editNoteDraft.trim(),
+    })
+    setEditingHighlightId(null)
+  }
+
+  const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!onUpdateHighlight) return
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null
+    if (sel && !sel.isCollapsed && sel.toString().trim().length >= 3) return
+    const mark = (e.target as HTMLElement | null)?.closest('mark[data-hl-id]')
+    const hlId = mark?.getAttribute('data-hl-id')
+    if (!hlId) return
+    const found = highlights.find((h) => h.id === hlId)
+    if (found) openHighlightEditor(found)
+  }
+
   return (
     <div
       ref={wrapRef}
@@ -686,7 +723,7 @@ export function HighlightableProse({
                 onClick={() => commitHighlight('amber')}
                 className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded px-2 py-1 font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-hover)] sm:min-h-0"
               >
-                <span className="h-2.5 w-2.5 rounded-full bg-[#f0a429]" />
+                <span className="h-2.5 w-2.5 rounded-full bg-[var(--color-brand)]" />
                 Highlight
               </button>
               {INK_SWATCHES.slice(1).map((sw) => (
@@ -748,57 +785,157 @@ export function HighlightableProse({
         </div>
       )}
 
-      <div ref={richContentRef}>{children}</div>
+      <div ref={richContentRef} onClick={handleProseClick}>
+        {children}
+      </div>
 
       {highlights.length > 0 && (
-        <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-[var(--color-line)] pt-3">
-          {highlights.map((h) => (
-            <span
-              key={h.id}
-              className={`hl-${h.color} inline-flex max-w-full items-center gap-1 rounded-md px-2 py-1 text-[12px] text-[var(--color-ink)] sm:gap-1.5 sm:py-0.5`}
+        <div className="mt-4 space-y-2.5 border-t border-[var(--color-line)] pt-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {highlights.map((h) => {
+              const isTemp = h.id.startsWith('temp-')
+              return (
+                <span
+                  key={h.id}
+                  className={`hl-${h.color} inline-flex max-w-full items-center gap-1 rounded-md px-2 py-1 text-[12px] text-[var(--color-ink)] sm:gap-1.5 sm:py-0.5`}
+                >
+                  <span className="min-w-0 max-w-[180px] truncate sm:max-w-[240px]">
+                    “{h.quote}”
+                  </span>
+                  {h.note && (
+                    <span
+                      title={h.note}
+                      className="max-w-[120px] truncate text-[11px] text-[var(--color-ink-muted)] italic"
+                    >
+                      — {h.note}
+                    </span>
+                  )}
+                  {onUpdateHighlight && !isTemp && (
+                    <button
+                      type="button"
+                      title={h.note ? 'Edit highlight note or ink' : 'Add highlight note or ink'}
+                      aria-label="Edit highlight note"
+                      onClick={() =>
+                        editingHighlightId === h.id
+                          ? setEditingHighlightId(null)
+                          : openHighlightEditor(h)
+                      }
+                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)] sm:h-auto sm:w-auto"
+                    >
+                      <Edit3 size={12} />
+                    </button>
+                  )}
+                  {onMakeCard && !h.cardId && (
+                    <button
+                      type="button"
+                      title="Make flashcard from highlight"
+                      aria-label="Make flashcard from highlight"
+                      onClick={() =>
+                        onMakeCard(h.quote, {
+                          prefix: h.prefix ?? '',
+                          suffix: h.suffix ?? '',
+                          highlightId: h.id,
+                        })
+                      }
+                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)] sm:h-auto sm:w-auto"
+                    >
+                      <Layers size={12} />
+                    </button>
+                  )}
+                  {onAskKit && (
+                    <button
+                      type="button"
+                      title="Ask Kit about this highlight"
+                      aria-label="Ask Kit about highlight"
+                      onClick={() => onAskKit(h.quote)}
+                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)] sm:h-auto sm:w-auto"
+                    >
+                      <MessageSquare size={12} />
+                    </button>
+                  )}
+                  {onRemoveHighlight && (
+                    <button
+                      type="button"
+                      title="Remove highlight"
+                      aria-label="Remove highlight"
+                      onClick={() => {
+                        if (editingHighlightId === h.id) setEditingHighlightId(null)
+                        onRemoveHighlight(h.id)
+                      }}
+                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)] sm:h-auto sm:w-auto"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </span>
+              )
+            })}
+          </div>
+
+          {editingHighlight && onUpdateHighlight && (
+            <div
+              data-testid="highlight-edit-popover"
+              className="rounded-lg border border-[var(--color-line-strong)] bg-[var(--color-surface-low)] p-3 text-[12.5px]"
             >
-              <span className="min-w-0 max-w-[180px] truncate sm:max-w-[240px]">“{h.quote}”</span>
-              {onMakeCard && !h.cardId && (
-                <button
-                  type="button"
-                  title="Make flashcard from highlight"
-                  aria-label="Make flashcard from highlight"
-                  onClick={() =>
-                    onMakeCard(h.quote, {
-                      prefix: h.prefix ?? '',
-                      suffix: h.suffix ?? '',
-                      highlightId: h.id,
-                    })
-                  }
-                  className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)] sm:h-auto sm:w-auto"
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="truncate font-serif text-[12.5px] text-[var(--color-ink-muted)]">
+                  “{editingHighlight.quote}”
+                </span>
+                <div className="flex items-center gap-1" role="group" aria-label="Highlight color">
+                  {INK_SWATCHES.map((sw) => (
+                    <button
+                      key={sw.color}
+                      type="button"
+                      title={sw.label}
+                      aria-label={sw.label}
+                      aria-pressed={editColorDraft === sw.color}
+                      onClick={() => setEditColorDraft(sw.color)}
+                      className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border ${
+                        editColorDraft === sw.color
+                          ? 'border-[var(--color-ink)] bg-[var(--color-surface-elevated)]'
+                          : 'border-transparent hover:bg-[var(--color-surface-hover)]'
+                      }`}
+                    >
+                      <span
+                        className="h-3 w-3 rounded-full"
+                        style={{ backgroundColor: sw.dotBg }}
+                      />
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={editNoteDraft}
+                  maxLength={500}
+                  aria-label="Highlight margin note"
+                  placeholder="Add a margin note..."
+                  onChange={(e) => setEditNoteDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      saveHighlightEdit()
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault()
+                      setEditingHighlightId(null)
+                    }
+                  }}
+                  className="min-w-[180px] flex-1 rounded-md border border-[var(--color-line-strong)] bg-[var(--color-surface-card)] px-2.5 py-1.5 text-[12.5px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-faint)] focus:border-[var(--color-brand)] focus:outline-none"
+                />
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setEditingHighlightId(null)}
                 >
-                  <Layers size={12} />
-                </button>
-              )}
-              {onAskKit && (
-                <button
-                  type="button"
-                  title="Ask Kit about this highlight"
-                  aria-label="Ask Kit about highlight"
-                  onClick={() => onAskKit(h.quote)}
-                  className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)] sm:h-auto sm:w-auto"
-                >
-                  <MessageSquare size={12} />
-                </button>
-              )}
-              {onRemoveHighlight && (
-                <button
-                  type="button"
-                  title="Remove highlight"
-                  aria-label="Remove highlight"
-                  onClick={() => onRemoveHighlight(h.id)}
-                  className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)] sm:h-auto sm:w-auto"
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </span>
-          ))}
+                  Cancel
+                </Button>
+                <Button size="xs" variant="primary" onClick={saveHighlightEdit}>
+                  Save Note
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

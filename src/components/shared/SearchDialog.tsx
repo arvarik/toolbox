@@ -21,11 +21,13 @@ import {
   Settings,
   FileText,
   Layers,
+  Paperclip,
+  Brain,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { searchApi } from '../../utils/api'
-import { useActiveKit, useKitRoutePrefix } from '../../stores/useKitStore'
+import useKitStore, { useActiveKit, useKitRoutePrefix } from '../../stores/useKitStore'
 import { Kbd } from '../ui/Controls'
 
 interface SearchResultItem {
@@ -53,6 +55,7 @@ export default function SearchDialog({ open, onClose }: SearchDialogProps) {
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
   const navigate = useNavigate()
   const { pillars, capabilities } = useActiveKit()
+  const kits = useKitStore((s) => s.kits)
   const prefix = useKitRoutePrefix()
 
   const quickCommands = useMemo<SearchResultItem[]>(() => {
@@ -232,49 +235,154 @@ export default function SearchDialog({ open, onClose }: SearchDialogProps) {
         const res = await searchApi.query(query)
         if (cancelled) return
         const combined: SearchResultItem[] = [...matchingLocal]
-        const canvasPath =
-          prefix && capabilities.canvas === 'concept'
-            ? `${prefix}/canvas`
-            : `${prefix}/builder`
+        const resolveTargetPrefix = (itemKitSlug?: string) =>
+          itemKitSlug ? `/k/${encodeURIComponent(itemKitSlug)}` : prefix
+        const resolveKitLabel = (itemKitSlug?: string, itemKitName?: string) => {
+          if (itemKitName) return itemKitName
+          if (!itemKitSlug) return null
+          return kits.find((k) => k.slug === itemKitSlug)?.name ?? itemKitSlug
+        }
+        const resolveCanvasPath = (
+          itemKitSlug?: string,
+          itemKitId?: string,
+          itemKitCanvas?: string,
+        ) => {
+          const targetPrefix = resolveTargetPrefix(itemKitSlug)
+          const kitCanvas =
+            itemKitCanvas ??
+            kits.find(
+              (k) =>
+                (itemKitSlug && k.slug === itemKitSlug) ||
+                (itemKitId && k.id === itemKitId),
+            )?.capabilities?.canvas ??
+            (itemKitSlug ? 'architecture' : capabilities.canvas)
+          return kitCanvas === 'concept'
+            ? `${targetPrefix}/canvas`
+            : `${targetPrefix}/builder`
+        }
 
-        res.guideContent.forEach((item) => {
+        const seenGuideKeys = new Set<string>()
+        ;(res.guideContent ?? []).forEach((item) => {
+          const targetPrefix = resolveTargetPrefix(item.kit_slug)
+          const kitLabel = !prefix ? resolveKitLabel(item.kit_slug) : null
+          seenGuideKeys.add(`${item.kit_id ?? ''}:${item.pillar_id}:${item.topic_id}:${item.section_id}`)
           combined.push({
-            id: `guide-${item.pillar_id}-${item.topic_id}-${item.section_id}`,
+            id: `guide-${item.kit_slug ?? 'active'}-${item.pillar_id}-${item.topic_id}-${item.section_id}`,
             name: item.section_id.replace(/-/g, ' '),
-            pillarName: `Guide Note · ${item.topic_id}`,
+            pillarName: kitLabel
+              ? `${kitLabel} · Guide · ${item.topic_id}`
+              : `Guide Note · ${item.topic_id}`,
             icon: FileText,
-            path: `${prefix}/guide/${item.pillar_id}/${item.topic_id}`,
+            path: `${targetPrefix}/guide/${encodeURIComponent(item.pillar_id)}/${encodeURIComponent(item.topic_id)}#blueprint-${encodeURIComponent(item.section_id)}`,
           })
         })
 
-        res.flashcards.forEach((item) => {
+        const seenFlashcardIds = new Set<string>()
+        ;(res.flashcards ?? []).forEach((item) => {
+          const targetPrefix = resolveTargetPrefix(item.kit_slug)
+          const kitLabel = !prefix ? resolveKitLabel(item.kit_slug) : null
+          seenFlashcardIds.add(item.id)
+          const deckLabel = item.deck_name?.trim()
+          const subtitle = deckLabel
+            ? `Flashcard · ${deckLabel}`
+            : 'Flashcard'
           combined.push({
             id: `fc-${item.id}`,
             name: item.front,
-            pillarName: `Flashcard · Deck ${item.deck_id}`,
+            pillarName: kitLabel ? `${kitLabel} · ${subtitle}` : subtitle,
             icon: GraduationCap,
-            path: `${prefix}/study`,
+            path: `${targetPrefix}/study?deck=${encodeURIComponent(item.deck_id)}&card=${encodeURIComponent(item.id)}`,
           })
         })
 
-        res.boards.forEach((item) => {
+        ;(res.boards ?? []).forEach((item) => {
+          const kitLabel = !prefix ? resolveKitLabel(item.kit_slug) : null
+          const kitCanvas =
+            item.kit_canvas ??
+            kits.find(
+              (k) =>
+                (item.kit_slug && k.slug === item.kit_slug) ||
+                (item.kit_id && k.id === item.kit_id),
+            )?.capabilities?.canvas ??
+            capabilities.canvas
+          const modeLabel = kitCanvas === 'concept' ? 'Concept Map' : 'Architecture'
+          const basePath = resolveCanvasPath(item.kit_slug, item.kit_id, item.kit_canvas)
           combined.push({
             id: `board-${item.id}`,
             name: item.name,
-            pillarName: capabilities.canvas === 'concept' ? 'Concept Map' : 'Architecture',
+            pillarName: kitLabel ? `${kitLabel} · ${modeLabel}` : modeLabel,
             icon: PenTool,
-            path: canvasPath,
+            path: `${basePath}?board=${encodeURIComponent(item.id)}`,
           })
         })
 
-        res.decks.forEach((item) => {
+        ;(res.decks ?? []).forEach((item) => {
+          const targetPrefix = resolveTargetPrefix(item.kit_slug)
+          const kitLabel = !prefix ? resolveKitLabel(item.kit_slug) : null
           combined.push({
             id: `deck-${item.id}`,
             name: item.name,
-            pillarName: 'Deck',
+            pillarName: kitLabel ? `${kitLabel} · Deck` : 'Deck',
             icon: Layers,
-            path: `${prefix}/study`,
+            path: `${targetPrefix}/study?deck=${encodeURIComponent(item.id)}`,
           })
+        })
+
+        ;(res.chunks ?? []).forEach((chunk) => {
+          const targetPrefix = resolveTargetPrefix(chunk.kitSlug)
+          const kitLabel = !prefix ? resolveKitLabel(chunk.kitSlug, chunk.kitName) : null
+          if (chunk.kind === 'source_chunk') {
+            const sourceQuery = chunk.sourceId
+              ? `&source=${encodeURIComponent(chunk.sourceId)}`
+              : ''
+            const preview = chunk.snippet?.trim() || chunk.content.slice(0, 90)
+            combined.push({
+              id: `chunk-${chunk.chunkId}`,
+              name: chunk.title || 'Kit Source',
+              pillarName: kitLabel
+                ? `${kitLabel} · Source · ${preview}`
+                : `Source · ${preview}`,
+              icon: Paperclip,
+              path: `${targetPrefix}/guide?sources=1${sourceQuery}`,
+            })
+            return
+          }
+          if (chunk.kind === 'episodic') {
+            combined.push({
+              id: `chunk-${chunk.chunkId}`,
+              name: chunk.snippet?.trim() || chunk.content,
+              pillarName: kitLabel ? `${kitLabel} · Memory` : 'Episodic Memory',
+              icon: Brain,
+              path: `${targetPrefix}/chat?memories=1`,
+            })
+            return
+          }
+          if (chunk.kind === 'guide') {
+            if (seenGuideKeys.has(`${chunk.kitId}:${chunk.sourceRefId}`)) return
+            const parts = chunk.sourceRefId.split(':')
+            if (parts.length < 3) return
+            const [pId, tId, ...rest] = parts
+            const sId = rest.join(':')
+            if (!pId || !tId || !sId) return
+            combined.push({
+              id: `chunk-${chunk.chunkId}`,
+              name: chunk.title || sId.replace(/-/g, ' '),
+              pillarName: kitLabel ? `${kitLabel} · Guide · ${tId}` : `Guide · ${tId}`,
+              icon: FileText,
+              path: `${targetPrefix}/guide/${encodeURIComponent(pId)}/${encodeURIComponent(tId)}#blueprint-${encodeURIComponent(sId)}`,
+            })
+            return
+          }
+          if (chunk.kind === 'flashcard') {
+            if (seenFlashcardIds.has(chunk.sourceRefId)) return
+            combined.push({
+              id: `chunk-${chunk.chunkId}`,
+              name: chunk.title || chunk.snippet,
+              pillarName: kitLabel ? `${kitLabel} · Flashcard` : 'Flashcard',
+              icon: GraduationCap,
+              path: `${targetPrefix}/study`,
+            })
+          }
         })
 
         setResults(combined)
@@ -291,7 +399,7 @@ export default function SearchDialog({ open, onClose }: SearchDialogProps) {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [open, query, defaultTopics, prefix, capabilities.canvas])
+  }, [open, query, defaultTopics, prefix, capabilities.canvas, kits])
 
   useEffect(() => {
     if (!open) return

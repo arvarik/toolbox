@@ -14,6 +14,7 @@ export interface CommitTopicContext {
   pillarId: string
   topicId: string
   topicName: string
+  kitSlug?: string | null
 }
 
 type SetUpdater<T> = Set<T> | ((prev: Set<T>) => Set<T>)
@@ -70,7 +71,11 @@ const useCommitStore = create<CommitStoreState>((set) => ({
       currentCallId: s.currentCallId + 1,
     })),
 
-  startAnalysis: (messages, topicContext) =>
+  startAnalysis: (messages, topicContext) => {
+    const resolvedContext =
+      topicContext && topicContext.kitSlug === undefined
+        ? { ...topicContext, kitSlug: useKitStore.getState().activeKitSlug }
+        : topicContext
     set({
       isOpen: true,
       isMinimized: false,
@@ -80,8 +85,9 @@ const useCommitStore = create<CommitStoreState>((set) => ({
       enabledSections: new Set<string>(),
       savedCount: 0,
       messages,
-      topicContext,
-    }),
+      topicContext: resolvedContext,
+    })
+  },
 
   setPhase: (phase) => set({ phase }),
   setError: (errorMsg) => set({ errorMsg, phase: 'error' }),
@@ -102,8 +108,12 @@ const useCommitStore = create<CommitStoreState>((set) => ({
         else nextUpdates.push(u)
       }
 
+      const identifiedIds = new Set(nextUpdates.map((u) => u.sectionId))
       const nextEnabled = new Set(state.enabledSections)
-      for (const id of targetSectionIds) nextEnabled.add(id)
+      for (const id of targetSectionIds) {
+        if (identifiedIds.has(id)) nextEnabled.add(id)
+        else nextEnabled.delete(id)
+      }
 
       return {
         updates: nextUpdates,

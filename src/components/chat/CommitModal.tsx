@@ -174,15 +174,25 @@ export default function CommitModal() {
           payload.targetSectionIds = targetSectionIds
         }
 
-        const result = (await chatApi.commitAnalyze(payload)) as {
+        const result = (await chatApi.commitAnalyze(
+          payload,
+          topicContext.kitSlug,
+        )) as {
           updates?: CommitSectionUpdate[]
         }
 
         if (callId !== useCommitStore.getState().currentCallId) return
 
-        if (!result.updates || result.updates.length === 0) {
+        const returnedUpdates = result.updates ?? []
+        if (returnedUpdates.length === 0) {
           if (targetSectionIds.length === 0) {
             setUpdatesResult([], new Set())
+          } else if (useCommitStore.getState().updates.length > 0) {
+            mergeUpdatesResult([], targetSectionIds)
+            addToast({
+              type: 'info',
+              message: 'No discussable content found for the selected missing sections.',
+            })
           } else {
             setError('Failed to generate content for the selected sections.')
           }
@@ -190,10 +200,18 @@ export default function CommitModal() {
         }
 
         if (targetSectionIds.length > 0) {
-          mergeUpdatesResult(result.updates, targetSectionIds)
+          mergeUpdatesResult(returnedUpdates, targetSectionIds)
+          const returnedIds = new Set(returnedUpdates.map((u) => u.sectionId))
+          const missingTargets = targetSectionIds.filter((id) => !returnedIds.has(id))
+          if (missingTargets.length > 0) {
+            addToast({
+              type: 'info',
+              message: 'Unchecked sections with no matching discussion.',
+            })
+          }
         } else {
-          const initialEnabled = new Set(result.updates.map((u) => u.sectionId))
-          setUpdatesResult(result.updates, initialEnabled)
+          const initialEnabled = new Set(returnedUpdates.map((u) => u.sectionId))
+          setUpdatesResult(returnedUpdates, initialEnabled)
         }
       } catch (err) {
         if (callId !== useCommitStore.getState().currentCallId) return
@@ -208,6 +226,7 @@ export default function CommitModal() {
       setUpdatesResult,
       setError,
       mergeUpdatesResult,
+      addToast,
     ],
   )
 
@@ -262,11 +281,14 @@ export default function CommitModal() {
 
     setPhase('saving')
     try {
-      const result = (await chatApi.commitSave({
-        pillarId: topicContext.pillarId,
-        topicId: topicContext.topicId,
-        updates: toSave.map((u) => ({ sectionId: u.sectionId, content: u.newContent })),
-      })) as { savedCount?: number }
+      const result = (await chatApi.commitSave(
+        {
+          pillarId: topicContext.pillarId,
+          topicId: topicContext.topicId,
+          updates: toSave.map((u) => ({ sectionId: u.sectionId, content: u.newContent })),
+        },
+        topicContext.kitSlug,
+      )) as { savedCount?: number }
       const count = result.savedCount || toSave.length
       setSavedCount(count)
       setPhase('done')

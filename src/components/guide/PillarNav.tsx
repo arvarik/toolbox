@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { Bookmark, ChevronRight, ChevronDown } from 'lucide-react'
+import { Bookmark, ChevronRight, ChevronDown, Highlighter } from 'lucide-react'
 import type { Pillar } from '../../../shared/kits/kitSkeleton'
 import { SegmentedControl } from '../ui'
 import { guideContentApi, type GuideDogearItem } from '../../utils/api'
@@ -9,6 +9,8 @@ import useIsMobile from '../../hooks/useIsMobile'
 
 interface PillarNavProps {
   dogears?: GuideDogearItem[]
+  highlightCount?: number
+  onOpenHighlights?: () => void
 }
 
 type FilterMode = 'all' | 'dogeared'
@@ -17,7 +19,11 @@ type FilterMode = 'all' | 'dogeared'
  * Left curriculum spine for the Guide listing the active Kit's pillars,
  * per-topic progress counts, and an All / Dogeared page filter.
  */
-export default function PillarNav({ dogears: controlledDogears }: PillarNavProps = {}) {
+export default function PillarNav({
+  dogears: controlledDogears,
+  highlightCount,
+  onOpenHighlights,
+}: PillarNavProps = {}) {
   const { pillarId, topicId } = useParams()
   const navigate = useNavigate()
   const { kitSlug, pillars, sectionsByPillar } = useActiveKit()
@@ -27,6 +33,7 @@ export default function PillarNav({ dogears: controlledDogears }: PillarNavProps
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => ({
     [pillarId || defaultPillarId]: true,
   }))
+  const [prevKitScope, setPrevKitScope] = useState(`${prefix}:${kitSlug ?? ''}`)
   const [filterMode, setFilterMode] = useState<FilterMode>('all')
   const isMobile = useIsMobile()
 
@@ -58,6 +65,13 @@ export default function PillarNav({ dogears: controlledDogears }: PillarNavProps
       window.removeEventListener('guide-dogears-updated', fetchLocalDogears)
     }
   }, [prefix, kitSlug, fetchProgress, fetchLocalDogears])
+
+  const currentKitScope = `${prefix}:${kitSlug ?? ''}`
+  if (currentKitScope !== prevKitScope) {
+    setPrevKitScope(currentKitScope)
+    setFilterMode('all')
+    setExpanded({ [pillarId || defaultPillarId]: true })
+  }
 
   useEffect(() => {
     setExpanded((prev) => ({
@@ -222,8 +236,21 @@ export default function PillarNav({ dogears: controlledDogears }: PillarNavProps
       id="guide-pillar-nav"
     >
       <div className="mb-3 px-2.5 pt-1">
-        <div className="mb-2 px-1 text-[11px] font-semibold tracking-wider text-[var(--color-ink-faint)] uppercase">
-          Pillars
+        <div className="mb-2 flex items-center justify-between gap-2 px-1">
+          <span className="text-[11px] font-semibold tracking-wider text-[var(--color-ink-faint)] uppercase">
+            Pillars
+          </span>
+          {onOpenHighlights && (
+            <button
+              type="button"
+              onClick={onOpenHighlights}
+              className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--color-ink-muted)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)]"
+              title="View all highlights across this Kit"
+            >
+              <Highlighter size={11} />
+              <span>Highlights{highlightCount ? ` (${highlightCount})` : ''}</span>
+            </button>
+          )}
         </div>
         <SegmentedControl
           size="xs"
@@ -275,7 +302,7 @@ export default function PillarNav({ dogears: controlledDogears }: PillarNavProps
               {isExpanded && (
                 <div className="pillar-group-items">
                   {visibleTopics.map((topic) => {
-                    const isTopicActive = topicId === topic.id
+                    const isTopicActive = pillarId === pillar.id && topicId === topic.id
                     const { filled, total } = getTopicProgress(pillar.id, topic.id)
                     const dogeared = isTopicDogeared(pillar.id, topic.id)
 

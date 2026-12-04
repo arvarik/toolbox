@@ -80,27 +80,88 @@ export interface DuplicateMatchItem {
   similarity?: number
 }
 
-interface SearchApiResponse {
+export interface SearchChunkItem {
+  chunkId: string
+  kitId: string
+  kitSlug?: string
+  kitName?: string
+  kind: 'guide' | 'flashcard' | 'source_chunk' | 'episodic'
+  sourceRefId: string
+  sourceId?: string | null
+  nodeId: string | null
+  title: string
+  content: string
+  snippet: string
+  score: number
+  channels: Array<'fts' | 'vec'>
+}
+
+export interface SearchApiResponse {
   guideContent: Array<{
     pillar_id: string
     topic_id: string
     section_id: string
     content?: string
+    kit_id?: string
+    kit_slug?: string
   }>
   flashcards: Array<{
     id: string
     deck_id: string
+    deck_name?: string | null
     front: string
     back?: string
+    kit_id?: string
+    kit_slug?: string
   }>
   boards: Array<{
     id: string
     name: string
+    kit_id?: string
+    kit_slug?: string
+    kit_canvas?: 'none' | 'concept' | 'architecture'
   }>
   decks: Array<{
     id: string
     name: string
+    kit_id?: string
+    kit_slug?: string
   }>
+  chunks?: SearchChunkItem[]
+}
+
+export interface ChatCitation {
+  title: string
+  url: string
+  snippet?: string
+}
+
+export interface KitSourceItem {
+  id: string
+  kitId: string
+  kind: 'pdf' | 'markdown' | 'text' | 'url' | string
+  title: string
+  url: string | null
+  mimeType: string | null
+  sizeBytes: number
+  hasFile: boolean
+  chunkCount: number
+  createdAt: string | null
+}
+
+export interface KitSourceChunkItem {
+  id: string
+  sourceId: string
+  chunkIndex: number
+  text: string
+}
+
+export interface EpisodicMemoryItem {
+  id: number
+  kitId: string
+  memoryText: string
+  importanceScore: number
+  createdAt: string | null
 }
 
 export interface CommitSectionUpdate {
@@ -397,6 +458,7 @@ export const chatApi = {
     onChunk: (fullText: string) => void,
     onTool?: ((tool: string) => void) | null,
     signal?: AbortSignal,
+    onCitations?: ((citations: ChatCitation[]) => void) | null,
   ): Promise<string> => {
     const res = await fetch(`${API_BASE}/chat/stream`, {
       method: 'POST',
@@ -436,12 +498,18 @@ export const chatApi = {
       const payload = line.slice(6).trim()
       if (payload === '[DONE]') return true
 
-      let parsed: { error?: string; tool?: string; text?: string } | null = null
+      let parsed: {
+        error?: string
+        tool?: string
+        text?: string
+        citations?: ChatCitation[]
+      } | null = null
       try {
         parsed = JSON.parse(payload) as {
           error?: string
           tool?: string
           text?: string
+          citations?: ChatCitation[]
         }
       } catch {
         // Skip malformed JSON lines
@@ -453,8 +521,9 @@ export const chatApi = {
       }
       if (parsed?.tool) {
         onTool?.(parsed.tool)
-        fullText += `\n\n*⚙️ ${parsed.tool}*\n\n`
-        onChunk(fullText)
+      }
+      if (Array.isArray(parsed?.citations) && parsed.citations.length > 0) {
+        onCitations?.(parsed.citations)
       }
       if (parsed?.text !== undefined) {
         fullText += parsed.text
@@ -500,16 +569,18 @@ export const chatApi = {
   generateConceptMap: (data: Record<string, unknown>) =>
     request<{ response: string }>('/chat/concept-map', { method: 'POST', body: data }),
 
-  commitAnalyze: (data: Record<string, unknown>) =>
+  commitAnalyze: (data: Record<string, unknown>, kitSlug?: string | null) =>
     request<{ updates: CommitSectionUpdate[] }>('/chat/commit', {
       method: 'POST',
       body: data,
+      ...(kitSlug !== undefined ? { kitSlug } : {}),
     }),
 
-  commitSave: (data: Record<string, unknown>) =>
+  commitSave: (data: Record<string, unknown>, kitSlug?: string | null) =>
     request<{ ok: boolean; savedCount: number }>('/chat/commit/save', {
       method: 'POST',
       body: data,
+      ...(kitSlug !== undefined ? { kitSlug } : {}),
     }),
 
   generateFlashcards: (data: Record<string, unknown>) =>
@@ -528,8 +599,12 @@ export const chatApi = {
     }),
 
   getSessions: <T = Record<string, unknown>>() => request<T>('/chat/sessions'),
-  saveSession: (session: object) =>
-    request('/chat/sessions', { method: 'POST', body: { session } }),
+  saveSession: (session: object, kitSlug?: string | null) =>
+    request('/chat/sessions', {
+      method: 'POST',
+      body: { session },
+      ...(kitSlug !== undefined ? { kitSlug } : {}),
+    }),
   deleteSession: (id: string) =>
     request(`/chat/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   migrateBulk: (sessions: object) =>
@@ -723,6 +798,28 @@ export const kitsApi = {
       method: 'DELETE',
       body: data,
     }),
+  listSources: (idOrSlug: string) =>
+    request<{ sources: KitSourceItem[] }>(`/kits/${encodeURIComponent(idOrSlug)}/sources`),
+  getSource: (idOrSlug: string, sourceId: string) =>
+    request<{ source: KitSourceItem; chunks: KitSourceChunkItem[] }>(
+      `/kits/${encodeURIComponent(idOrSlug)}/sources/${encodeURIComponent(sourceId)}`,
+    ),
+  deleteSource: (idOrSlug: string, sourceId: string) =>
+    request<{ ok: boolean }>(
+      `/kits/${encodeURIComponent(idOrSlug)}/sources/${encodeURIComponent(sourceId)}`,
+      { method: 'DELETE' },
+    ),
+  downloadSourceUrl: (idOrSlug: string, sourceId: string) =>
+    `${API_BASE}/kits/${encodeURIComponent(idOrSlug)}/sources/${encodeURIComponent(sourceId)}/file`,
+  listMemories: (idOrSlug: string) =>
+    request<{ memories: EpisodicMemoryItem[] }>(
+      `/kits/${encodeURIComponent(idOrSlug)}/memories`,
+    ),
+  deleteMemory: (idOrSlug: string, memoryId: number | string) =>
+    request<{ ok: boolean }>(
+      `/kits/${encodeURIComponent(idOrSlug)}/memories/${encodeURIComponent(String(memoryId))}`,
+      { method: 'DELETE' },
+    ),
   syncUpstream: (idOrSlug: string) =>
     request(`/kits/${encodeURIComponent(idOrSlug)}/sync-upstream`, { method: 'POST' }),
   publish: (

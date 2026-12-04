@@ -65,6 +65,34 @@ interface CommitKitResponse {
   committedSourceIds: string[];
 }
 
+export interface SeedJobProgress {
+  totalPillars?: number;
+  completedPillars?: number;
+  completedPillarIds?: string[];
+  currentPillarId?: string | null;
+  currentPillarName?: string | null;
+  cardsAdded?: number;
+  drillsAdded?: number;
+  guideNotesAdded?: number;
+}
+
+export interface KitSeedStatusResponse {
+  kitId: string;
+  slug: string;
+  status: string;
+  statusDetail: string | null;
+  cardCount: number;
+  drillCount: number;
+  guideFilledCount: number;
+  job: {
+    id: string;
+    status: string;
+    attempts: number;
+    lastError: string | null;
+    progress: SeedJobProgress;
+  } | null;
+}
+
 export interface ExpandKitResponse {
   kit: KitDetailItem;
   jobId: string | null;
@@ -209,6 +237,10 @@ export const compilerApi = {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  },
+
+  getSeedStatus(slugOrId: string): Promise<KitSeedStatusResponse> {
+    return requestCompilerJson(`/kits/${encodeURIComponent(slugOrId)}/seed-status`);
   },
 
   expandKit(
