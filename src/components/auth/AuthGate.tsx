@@ -23,13 +23,14 @@ import {
   UserPlus,
 } from "lucide-react";
 import { KitLogo } from "../ui/KitLogo";
+import { MIN_PASSWORD_LENGTH } from "../../../shared/platform/auth.ts";
 import {
   AuthApiError,
   authApi,
   type AuthStatusResponse,
   type AuthUser,
 } from "../../utils/authApi.ts";
-import { clearClientUserData } from "../../stores/appStore";
+import useAppStore, { clearClientUserData } from "../../stores/appStore";
 
 export interface AuthContextValue {
   status: AuthStatusResponse | null;
@@ -64,7 +65,21 @@ interface UrlAuthTokens {
   resetToken: string | null;
   magicToken: string | null;
   emailToken: string | null;
+  oidcOutcome: string | null;
 }
+
+const OIDC_OUTCOME_MESSAGES: Record<string, string> = {
+  linked: "SSO identity linked to your account.",
+  taken: "That SSO identity is already linked to another user.",
+  denied: "SSO sign-in was cancelled at the identity provider.",
+  expired: "Your SSO session expired. Please try signing in again.",
+  "no-account":
+    "No account matches this SSO identity. Ask an administrator for an invitation or link it from Settings.",
+  disabled: "Your account has been disabled by an administrator.",
+  "must-change-password":
+    "Sign in with your temporary password first to set a permanent password.",
+  failed: "SSO sign-in failed. Please try again.",
+};
 
 function takeUrlAuthTokens(): UrlAuthTokens {
   const empty: UrlAuthTokens = {
@@ -72,27 +87,34 @@ function takeUrlAuthTokens(): UrlAuthTokens {
     resetToken: null,
     magicToken: null,
     emailToken: null,
+    oidcOutcome: null,
   };
   if (typeof window === "undefined") return empty;
   const url = new URL(window.location.href);
+  const oidcOutcome = url.searchParams.get("oidc")?.trim() || null;
   const token = url.searchParams.get("token")?.trim() || null;
-  if (!token) return empty;
 
-  if (url.pathname === "/join") {
+  if (token && url.pathname === "/join") {
     window.history.replaceState({}, "", "/");
-    return { ...empty, inviteToken: token };
+    return { ...empty, inviteToken: token, oidcOutcome };
   }
-  if (url.pathname === "/reset-password") {
+  if (token && url.pathname === "/reset-password") {
     window.history.replaceState({}, "", "/");
-    return { ...empty, resetToken: token };
+    return { ...empty, resetToken: token, oidcOutcome };
   }
-  if (url.pathname === "/signin-link") {
+  if (token && url.pathname === "/signin-link") {
     window.history.replaceState({}, "", "/");
-    return { ...empty, magicToken: token };
+    return { ...empty, magicToken: token, oidcOutcome };
   }
-  if (url.pathname === "/confirm-email") {
+  if (token && url.pathname === "/confirm-email") {
     window.history.replaceState({}, "", "/");
-    return { ...empty, emailToken: token };
+    return { ...empty, emailToken: token, oidcOutcome };
+  }
+  if (oidcOutcome) {
+    url.searchParams.delete("oidc");
+    const cleaned = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState({}, "", cleaned || "/");
+    return { ...empty, oidcOutcome };
   }
   return empty;
 }
@@ -100,7 +122,12 @@ function takeUrlAuthTokens(): UrlAuthTokens {
 export function passkeysAvailable(): boolean {
   if (typeof window === "undefined" || !window.isSecureContext) return false;
   const host = window.location.hostname;
-  if (window.location.protocol !== "https:" && host !== "localhost") return false;
+  const isLoopback =
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "[::1]" ||
+    host === "::1";
+  if (window.location.protocol !== "https:" && !isLoopback) return false;
   return browserSupportsWebAuthn();
 }
 
@@ -150,6 +177,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const manualSetupRef = useRef(false);
   const attemptedMagicRef = useRef<string | null>(null);
   const attemptedEmailRef = useRef<string | null>(null);
+  const oidcOutcomeRef = useRef<string | null>(initialTokens.oidcOutcome);
   const mountedRef = useRef(true);
 
   const [error, setError] = useState<string | null>(null);
@@ -195,6 +223,22 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         setScreen("password-change");
       } else {
         setScreen("open");
+      }
+
+      if (oidcOutcomeRef.current) {
+        const outcome = oidcOutcomeRef.current;
+        oidcOutcomeRef.current = null;
+        const oidcMsg =
+          OIDC_OUTCOME_MESSAGES[outcome] ??
+          OIDC_OUTCOME_MESSAGES.failed;
+        if (next.authenticated && !next.user?.mustChangePassword) {
+          useAppStore.getState().addToast({
+            type: outcome === "linked" ? "success" : "error",
+            message: oidcMsg,
+          });
+        } else {
+          setError(oidcMsg);
+        }
       }
     } catch (err) {
       if (!mountedRef.current) return;
@@ -614,7 +658,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                     {statusError.code ? ` (${statusError.code})` : ""}
                   </span>
                 </div>
-                <p className="text-xs text-danger">{statusError.message}</p>
+                <p className="text-xs">{statusError.message}</p>
               </div>
               <button
                 type="button"
@@ -694,13 +738,13 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                   htmlFor="setup-password"
                   className="block text-xs font-medium text-on-surface-variant mb-1"
                 >
-                  Password (12+ characters)
+                  Password ({MIN_PASSWORD_LENGTH}+ characters)
                 </label>
                 <input
                   id="setup-password"
                   type="password"
                   required
-                  minLength={12}
+                  minLength={MIN_PASSWORD_LENGTH}
                   autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -945,13 +989,13 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                   htmlFor="reset-new-password"
                   className="block text-xs font-medium text-on-surface-variant mb-1"
                 >
-                  New password (12+ characters)
+                  New password ({MIN_PASSWORD_LENGTH}+ characters)
                 </label>
                 <input
                   id="reset-new-password"
                   type="password"
                   required
-                  minLength={12}
+                  minLength={MIN_PASSWORD_LENGTH}
                   autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -1087,13 +1131,13 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                   htmlFor="reg-password"
                   className="block text-xs font-medium text-on-surface-variant mb-1"
                 >
-                  Password (12+ characters)
+                  Password ({MIN_PASSWORD_LENGTH}+ characters)
                 </label>
                 <input
                   id="reg-password"
                   type="password"
                   required
-                  minLength={12}
+                  minLength={MIN_PASSWORD_LENGTH}
                   autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -1179,13 +1223,13 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                   htmlFor="join-password"
                   className="block text-xs font-medium text-on-surface-variant mb-1"
                 >
-                  Password (12+ characters)
+                  Password ({MIN_PASSWORD_LENGTH}+ characters)
                 </label>
                 <input
                   id="join-password"
                   type="password"
                   required
-                  minLength={12}
+                  minLength={MIN_PASSWORD_LENGTH}
                   autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -1231,13 +1275,13 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                   htmlFor="next-password"
                   className="block text-xs font-medium text-on-surface-variant mb-1"
                 >
-                  New password (12+ characters)
+                  New password ({MIN_PASSWORD_LENGTH}+ characters)
                 </label>
                 <input
                   id="next-password"
                   type="password"
                   required
-                  minLength={12}
+                  minLength={MIN_PASSWORD_LENGTH}
                   autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -1250,6 +1294,14 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                 className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-on-primary disabled:opacity-60"
               >
                 {busy ? "Updating..." : "Save New Password"}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void logout()}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-outline-variant bg-surface px-4 py-2 text-sm text-on-surface hover:bg-surface-hover"
+              >
+                Sign Out
               </button>
             </form>
           )}

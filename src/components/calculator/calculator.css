@@ -360,7 +360,6 @@
   text-transform: uppercase;
   font-size: 9px;
   letter-spacing: 0.06em;
-  opacity: 0.8;
 }
 
 .calc-audit-finding-body {
@@ -516,7 +515,7 @@
 }
 
 .latency-tab.active {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-bottom-color: var(--color-accent);
 }
 
@@ -596,12 +595,19 @@
 
 .latency-add-icon {
   opacity: 0;
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   transition: opacity var(--duration-fast);
 }
 
-.latency-row:hover .latency-add-icon {
+.latency-row:hover .latency-add-icon,
+.latency-row:focus-visible .latency-add-icon {
   opacity: 1;
+}
+
+.powers-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
 }
 
 /* Powers of two */
@@ -727,7 +733,7 @@
 
 .latency-budget-total-value {
   font-family: var(--font-mono);
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 
 .latency-budget-slo-track {
@@ -796,5 +802,74 @@
 .calc-modal-body {
   overflow-y: auto;
   padding: var(--space-4);
+}
+
+@media (max-width: 1100px) {
+  .latency-panels {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 900px) {
+  .calc-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .calc-page {
+    padding-bottom: calc(var(--space-12) + env(safe-area-inset-bottom, 0px));
+  }
+
+  .calc-group-grid {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  }
+
+  .calc-input-field {
+    font-size: 16px;
+    min-height: 36px;
+  }
+
+  .latency-panels {
+    padding: var(--space-3);
+  }
+
+  .latency-row {
+    grid-template-columns: 8px minmax(0, 1fr) auto 14px;
+  }
+
+  .latency-bar-track {
+    display: none;
+  }
+
+  .latency-budget-stepper .btn {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+  }
+
+  .calc-modal-overlay {
+    padding: var(--space-2);
+  }
+
+  .calc-modal {
+    max-height: 92dvh;
+  }
+
+  .calc-guide-picker-actions {
+    flex-wrap: wrap;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .latency-add-icon {
+    opacity: 0.75;
+  }
+
+  .latency-budget-stepper .btn {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+  }
 }
 

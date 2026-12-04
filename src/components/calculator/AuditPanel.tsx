@@ -131,9 +131,7 @@ export default function AuditPanel({ estimates, scenario }: AuditPanelProps) {
 
       {!audit && !isAuditing && (
         <p className="calc-audit-empty">
-          One click sends your assumptions and results to the AI, which checks them against
-          the <strong>{scenario.name}</strong> scenario for omitted real-world factors —
-          index overhead, compression, replication lag buffers, CDN offload, and more.
+          Checks assumptions against <strong>{scenario.name}</strong> for overhead, caching, and CDN offload.
         </p>
       )}
 

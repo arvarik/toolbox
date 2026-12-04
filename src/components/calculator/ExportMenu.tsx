@@ -39,7 +39,7 @@ export default function ExportMenu({ results, scenario, latencyBudget }: ExportM
   const [guidePickerOpen, setGuidePickerOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const navigate = useNavigate()
-  const { capabilities } = useActiveKit()
+  const { capabilities, kitSlug } = useActiveKit()
   const prefix = useKitRoutePrefix()
   const setCalcModalOpen = useAppStore((s) => s.setCalcModalOpen)
   const addToast = useAppStore((s) => s.addToast)
@@ -103,7 +103,9 @@ export default function ExportMenu({ results, scenario, latencyBudget }: ExportM
         category: 'Observability',
       },
     }
+    const state = useAppStore.getState()
     writeStoreGraph({ nodes: [...existingNodes, newNode] })
+    state.queueCanvasExport(kitSlug ?? null, newNode)
     const isConcept = canvasCapability === 'concept'
     addToast({
       type: 'success',
@@ -233,12 +235,25 @@ function GuidePicker({ markdown, onClose }: GuidePickerProps) {
     }
   }
 
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSaving) onClose()
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [isSaving, onClose])
+
   return (
     <div
       className="calc-guide-picker-overlay"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
+      onClick={(e) => { if (e.target === e.currentTarget && !isSaving) onClose() }}
     >
-      <div className="calc-guide-picker" role="dialog" aria-label="Save estimate to Guide">
+      <div
+        className="calc-guide-picker"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Save estimate to Guide"
+      >
         <div className="calc-guide-picker-title">Save estimate to Guide notes</div>
         <label className="calc-guide-picker-label">
           Pillar

@@ -298,6 +298,12 @@ router.post(
       };
     });
 
+    if (normalizedNodes.length === 0) {
+      throw new ValidationError(
+        "Cannot critique an empty board — add at least one node first",
+      );
+    }
+
     const mode: "concept" | "architecture" =
       kit.skeleton.capabilities.canvas === "concept"
         ? "concept"
@@ -347,7 +353,7 @@ router.post(
       prompt: [
         `Kit: ${kit.skeleton.identity.name} (Canvas Mode: ${mode})`,
         typeof goal === "string" && goal.trim()
-          ? `Design / Mapping Goal: ${sanitizeUntrustedFence(goal.trim().slice(0, 600))}`
+          ? `<untrusted_goal>\n${sanitizeUntrustedFence(goal.trim().slice(0, 600))}\n</untrusted_goal>`
           : "",
         kitConceptSummary
           ? `Reference Kit Curriculum Concepts:\n${kitConceptSummary}`
@@ -365,21 +371,102 @@ router.post(
       viewedWorkedSolution: false,
     });
 
+    const critiqueId = randomUUID();
+    const cleanGoal =
+      typeof goal === "string" && goal.trim() ? goal.trim().slice(0, 600) : null;
+    const persistCritique = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO board_critiques
+           (id, ownerId, kit_id, board_id, mode, goal, score, pass, feedback_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        critiqueId,
+        scope.ownerId,
+        kit.id,
+        board.id,
+        mode,
+        cleanGoal,
+        typeof evaluation.score === "number" ? evaluation.score : null,
+        evaluation.pass ? 1 : 0,
+        JSON.stringify(evaluation),
+      );
+      db.prepare(
+        `INSERT INTO study_sessions (ownerId, date, count)
+         VALUES (?, date('now', 'localtime'), 1)
+         ON CONFLICT(ownerId, date) DO UPDATE SET count = count + 1`,
+      ).run(scope.ownerId);
+    });
+    persistCritique();
+
     res.json({
+      critiqueId,
       boardId: board.id,
       kitId: kit.id,
       mode,
+      ...(cleanGoal ? { goal: cleanGoal } : {}),
       ...evaluation,
     });
   }),
 );
 
+router.get("/:id/critiques", (req, res) => {
+  const scope = scopeOf(req);
+  const board = getOwnedBoard(scope, String(req.params.id));
+  if (!board) {
+    res.status(404).json({ message: "Board not found" });
+    return;
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT id, board_id, kit_id, mode, goal, score, pass, feedback_json, created_at
+       FROM board_critiques
+       WHERE ownerId = ? AND board_id = ?
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT 20`,
+    )
+    .all(scope.ownerId, board.id) as Array<{
+    id: string;
+    board_id: string;
+    kit_id: string;
+    mode: "concept" | "architecture";
+    goal: string | null;
+    score: number | null;
+    pass: number;
+    feedback_json: string;
+    created_at: string;
+  }>;
+
+  const critiques = rows.map((row) => {
+    let feedback: Record<string, unknown> = {};
+    try {
+      feedback = asObj(JSON.parse(row.feedback_json || "{}"));
+    } catch {
+      feedback = {};
+    }
+    return {
+      ...feedback,
+      critiqueId: row.id,
+      boardId: row.board_id,
+      kitId: row.kit_id,
+      mode: row.mode,
+      ...(row.goal ? { goal: row.goal } : {}),
+      createdAt: row.created_at,
+    };
+  });
+
+  res.json({ critiques });
+});
+
 router.delete("/:id", (req, res) => {
   const scope = scopeOf(req);
-  db.prepare("DELETE FROM boards WHERE ownerId = ? AND id = ?").run(
-    scope.ownerId,
-    req.params.id,
-  );
+  const result = db
+    .prepare("DELETE FROM boards WHERE ownerId = ? AND id = ?")
+    .run(scope.ownerId, req.params.id);
+  if (result.changes === 0) {
+    res.status(404).json({ message: "Board not found" });
+    return;
+  }
   res.status(204).send();
 });
 

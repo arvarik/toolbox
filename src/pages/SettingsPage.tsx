@@ -7,7 +7,7 @@ import * as apiModule from '../utils/api'
 import { configApi, systemApi, profileApi, guideContentApi, endpointsApi } from '../utils/api'
 import Modal from '../components/shared/Modal'
 import ModelPicker from '../components/shared/ModelPicker'
-import { SHORTCUT_SECTIONS } from '../components/shared/KeyboardShortcutsModal'
+import { SHORTCUT_SECTIONS, formatShortcutKey } from '../components/shared/KeyboardShortcutsModal'
 import { useAuth } from '../components/auth/AuthGate'
 import { AccountSecuritySection, InstanceAdminSection } from '../components/settings/AccountAndAdminSections'
 import { AiSettingsSection } from '../components/settings/AiSettingsSection'
@@ -51,6 +51,7 @@ interface SystemStatsSummary {
 
 interface ConfigApiResponse {
   api_keys_configured?: Record<string, boolean>
+  api_key_configured?: boolean
   [key: string]: unknown
 }
 
@@ -582,11 +583,20 @@ export default function SettingsPage() {
       .catch(console.error)
   }, [])
 
-  const syncConfiguredMap = useCallback((statuses: Record<string, KeyConnectionStatus>) => {
-    useAppStore.getState().setApiKeysConfigured(
-      Object.fromEntries(Object.entries(statuses).map(([id, s]) => [id, s === 'connected']))
-    )
-  }, [])
+  const syncConfiguredMap = useCallback(
+    (statuses: Record<string, KeyConnectionStatus>, explicitConfigured?: boolean) => {
+      const boolMap = Object.fromEntries(
+        Object.entries(statuses).map(([id, s]) => [id, s === 'connected'])
+      )
+      useAppStore.getState().setApiKeysConfigured(
+        boolMap,
+        typeof explicitConfigured === 'boolean'
+          ? explicitConfigured || Object.values(boolMap).some(Boolean)
+          : undefined
+      )
+    },
+    []
+  )
 
   const handleKeyStatusChange = useCallback(
     (providerId: string, status: KeyConnectionStatus) => {
@@ -626,7 +636,7 @@ export default function SettingsPage() {
         }
         setMaskedKeys(masked)
         setKeyStatuses(statuses)
-        syncConfiguredMap(statuses)
+        syncConfiguredMap(statuses, config.api_key_configured)
       })
       .catch(() => {})
 
@@ -907,7 +917,7 @@ export default function SettingsPage() {
           <p className="settings-help" style={{ marginTop: 'var(--space-2)' }}>
             You can also toggle with{' '}
             <kbd style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', background: 'var(--color-bg-hover)', padding: '1px 4px', borderRadius: '3px', border: '1px solid var(--color-border)' }}>
-              {isMac ? '⌘' : 'Ctrl+'}D
+              {isMac ? '⌘⇧L' : 'Ctrl+Shift+L'}
             </kbd>
           </p>
 
@@ -1030,7 +1040,7 @@ export default function SettingsPage() {
             {SHORTCUT_SECTIONS.map((section) =>
               section.items.map((item) => {
                 const formattedKeys = item.keys
-                  .map((k) => (k === '⌘' ? (isMac ? '⌘' : 'Ctrl') : k))
+                  .map((k) => formatShortcutKey(k, isMac))
                   .join(isMac && item.keys[0] === '⌘' ? '' : '+')
                 return (
                   <div key={`${section.category}-${item.label}`} className="shortcut-item">

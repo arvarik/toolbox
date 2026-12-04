@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router'
 import {
   MessageSquare,
@@ -40,6 +40,7 @@ import ModelPicker from '../shared/ModelPicker'
 import useIsMobile from '../../hooks/useIsMobile'
 import { useAuth } from '../auth/AuthGate'
 import { Kbd } from '../ui/Controls'
+import { isMacPlatform } from '../shared/KeyboardShortcutsModal'
 import { DomainGlyph, resolveKitGlyph } from '../ui/DomainGlyph'
 import { KitLogo } from '../ui/KitLogo'
 
@@ -159,6 +160,7 @@ export function ActiveKitSwitcher({ onAfterSelect }: { onAfterSelect?: () => voi
   const [open, setOpen] = useState(false)
   const [focusIdx, setFocusIdx] = useState(0)
   const wrapRef = useRef<HTMLDivElement>(null)
+  const suppressNextClickRef = useRef(false)
   const listboxId = useId()
 
   const options = useMemo<SwitcherOption[]>(() => {
@@ -234,10 +236,20 @@ export function ActiveKitSwitcher({ onAfterSelect }: { onAfterSelect?: () => voi
     setOpen((prev) => !prev)
   }
 
+  const handleButtonClick = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    if (suppressNextClickRef.current && e.detail === 0) {
+      suppressNextClickRef.current = false
+      return
+    }
+    suppressNextClickRef.current = false
+    toggleOpen()
+  }
+
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!open) {
       if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
+        if (e.key === ' ') suppressNextClickRef.current = true
         toggleOpen()
       }
       return
@@ -250,20 +262,28 @@ export function ActiveKitSwitcher({ onAfterSelect }: { onAfterSelect?: () => voi
       setFocusIdx((i) => (i - 1 + options.length) % options.length)
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
+      if (e.key === ' ') suppressNextClickRef.current = true
       const picked = options[focusIdx]
       if (picked) selectOption(picked)
     }
   }
 
   return (
-    <div ref={wrapRef} onKeyDown={handleKeyDown} className="relative">
+    <div
+      ref={wrapRef}
+      onKeyDown={handleKeyDown}
+      onKeyUp={(e) => {
+        if (e.key === ' ') e.preventDefault()
+      }}
+      className="relative"
+    >
       <button
         type="button"
         aria-label={`Active Study Kit: ${activeLabel}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listboxId}
-        onClick={toggleOpen}
+        onClick={handleButtonClick}
         className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--color-line-strong)] bg-[var(--color-surface-elevated)] px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--color-ink)] shadow-[var(--shadow-hairline)] transition-colors hover:bg-[var(--color-surface-hover)] active:scale-[0.98]"
       >
         <span className="flex min-w-0 items-center gap-2">
@@ -358,6 +378,9 @@ export default function Sidebar() {
   const location = useLocation()
 
   const isMobile = useIsMobile()
+  const isMac = isMacPlatform()
+  const formatShortcut = (s: string) => (isMac ? s : s.replace('⌘', 'Ctrl+'))
+  const themeShortcut = isMac ? '⌘⇧L' : 'Ctrl+Shift+L'
   const urlSlug = extractKitSlugFromPathname(location.pathname)
 
   useEffect(() => {
@@ -453,7 +476,7 @@ export default function Sidebar() {
                 <Icon className="sidebar-link-icon" />
                 <span className="sidebar-link-label">{item.label}</span>
                 {!collapsed && item.shortcut && (
-                  <Kbd className="ml-auto">{item.shortcut}</Kbd>
+                  <Kbd className="ml-auto">{formatShortcut(item.shortcut)}</Kbd>
                 )}
               </NavLink>
             )
@@ -489,7 +512,7 @@ export default function Sidebar() {
                 <Icon className="sidebar-link-icon" />
                 <span className="sidebar-link-label">{item.label}</span>
                 {!collapsed && item.shortcut && (
-                  <Kbd className="ml-auto">{item.shortcut}</Kbd>
+                  <Kbd className="ml-auto">{formatShortcut(item.shortcut)}</Kbd>
                 )}
               </NavLink>
             )
@@ -527,7 +550,11 @@ export default function Sidebar() {
                 : 'Switch to dark theme'
               : undefined
           }
-          title={theme === 'dark' ? 'Switch to light theme (⌘D)' : 'Switch to dark theme (⌘D)'}
+          title={
+            theme === 'dark'
+              ? `Switch to light theme (${themeShortcut})`
+              : `Switch to dark theme (${themeShortcut})`
+          }
           id="theme-toggle-btn"
           data-testid="theme-toggle"
           style={{ marginBottom: '4px' }}

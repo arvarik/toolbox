@@ -169,7 +169,7 @@ gatedTest.describe("Account Security & Instance Administration", () => {
 
       // 6. Member rotates the password; only the new one signs in
       await account.getByPlaceholder("Current password").fill("Member-Permanent-Pass-2");
-      await account.getByPlaceholder("New password (12+ chars)").fill("Member-Rotated-Pass-3");
+      await account.getByPlaceholder("New password (8+ chars)").fill("Member-Rotated-Pass-3");
       await account.getByRole("button", { name: "Update Password" }).click();
       await expect(member.getByText("Password updated")).toBeVisible();
       await account.getByRole("button", { name: "Sign Out", exact: true }).click();

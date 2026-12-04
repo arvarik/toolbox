@@ -40,13 +40,19 @@ export default function CalculatorModal() {
       className="calc-modal-overlay"
       onClick={(e) => { if (e.target === e.currentTarget) setOpen(false) }}
     >
-      <div className="calc-modal" role="dialog" aria-label="BotE Calculator" id="calc-modal">
+      <div
+        className="calc-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="BotE Calculator"
+        id="calc-modal"
+      >
         <div className="calc-modal-header">
           <div className="calc-modal-title">
-            <Calculator size={16} style={{ color: 'var(--color-accent)' }} />
+            <Calculator size={16} className="text-primary" />
             BotE Calculator
           </div>
-          <div style={{ display: 'flex', gap: 'var(--space-1)' }}>
+          <div className="flex items-center gap-1">
             <button
               className="btn btn-ghost btn-icon btn-sm"
               onClick={() => {

@@ -41,7 +41,7 @@
 }
 
 .markdown-renderer a {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -64,7 +64,7 @@
   font-weight: 700;
   margin-top: 1.5em;
   margin-bottom: 0.75em;
-  border-bottom: 1px solid var(--color-border, #333);
+  border-bottom: 1px solid var(--color-border);
   padding-bottom: 0.3em;
 }
 
@@ -123,7 +123,7 @@
 
 /* Blockquotes */
 .markdown-renderer blockquote {
-  border-left: 3px solid var(--color-accent, #6366f1);
+  border-left: 3px solid var(--color-accent);
   padding-left: 1em;
   margin: 1em 0;
   color: var(--color-text-secondary);
@@ -137,7 +137,7 @@
 /* Horizontal rule */
 .markdown-renderer hr {
   border: none;
-  border-top: 1px solid var(--color-border, #333);
+  border-top: 1px solid var(--color-border);
   margin: 1.5em 0;
 }
 
@@ -192,4 +192,56 @@
 
 .markdown-renderer.flashcard-compact-md .katex-display {
   margin: 0.4em 0;
+}
+
+.code-block-wrapper {
+  position: relative;
+  margin: 1em 0;
+}
+
+.code-copy-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  /* Always overlays vscDarkPlus dark code surface even in light mode */
+  background: rgba(255, 255, 255, 0.14);
+  border: none;
+  border-radius: var(--radius-xs);
+  padding: 4px;
+  color: #ebe7e0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--duration-normal);
+}
+
+.code-copy-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.code-copy-btn-check {
+  color: #6fbf94;
+}
+
+.markdown-inline-code {
+  background: var(--color-surface-container-highest);
+  color: var(--color-on-surface);
+  padding: 0.2em 0.4em;
+  border-radius: var(--radius-xs);
+  font-size: 0.85em;
+  font-family: var(--font-mono);
+}
+
+.markdown-external-img {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-container);
+  color: var(--color-accent-text);
+  font-size: 0.85em;
+  text-decoration: underline;
 }

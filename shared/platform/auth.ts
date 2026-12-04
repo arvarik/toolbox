@@ -99,10 +99,13 @@ export interface BackupInfo {
   verification: BackupVerification | null;
 }
 
+export const MIN_PASSWORD_LENGTH = 8;
+export const MAX_PASSWORD_LENGTH = 1024;
+
 export const registerSchema = z.object({
   email: z.string().trim().min(1).max(254),
   username: z.string().trim().min(1).max(32),
-  password: z.string().min(8).max(1024),
+  password: z.string().min(MIN_PASSWORD_LENGTH).max(MAX_PASSWORD_LENGTH),
   displayName: z.string().max(100).optional(),
 });
 

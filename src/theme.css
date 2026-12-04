@@ -447,7 +447,9 @@
   }
 
   .accordion-grid,
-  .flashcard-inner {
+  .flashcard-inner,
+  .hl-mark,
+  [class*="transition"] {
     transition: none !important;
   }
 }

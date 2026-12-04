@@ -24,6 +24,7 @@ import {
 } from '@xyflow/react'
 import { Trash2, Move, Box } from 'lucide-react'
 import useAppStore from '../../stores/appStore'
+import useIsMobile from '../../hooks/useIsMobile'
 import {
   BUILDER_ICONS,
   categoryColor,
@@ -110,6 +111,7 @@ export interface CanvasProps {
 function CanvasInner({ defaultEdgeLabel = '', isConceptMode = false }: CanvasProps) {
   const nodes = useAppStore((s) => readStoreNodes(s))
   const edges = useAppStore((s) => readStoreEdges(s))
+  const isMobile = useIsMobile()
   const { screenToFlowPosition } = useReactFlow()
 
   const onNodesChange = useCallback((changes: NodeChangeset<BuilderFlowNode>) => {
@@ -218,22 +220,24 @@ function CanvasInner({ defaultEdgeLabel = '', isConceptMode = false }: CanvasPro
       >
         <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} />
         <Controls showInteractive={false} position="bottom-right" />
-        <MiniMap
-          pannable
-          zoomable
-          position="bottom-left"
-          nodeColor={minimapNodeColor}
-          nodeStrokeWidth={4}
-        />
+        {!isMobile && (
+          <MiniMap
+            pannable
+            zoomable
+            position="bottom-left"
+            nodeColor={minimapNodeColor}
+            nodeStrokeWidth={4}
+          />
+        )}
       </ReactFlow>
 
       {nodes.length === 0 && (
         <div className="builder-canvas-empty">
-          <Move size={32} style={{ margin: '0 auto var(--space-3)', color: 'var(--color-text-disabled)' }} />
-          <div style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-disabled)' }}>
+          <Move size={32} className="builder-canvas-empty-icon" />
+          <div className="builder-canvas-empty-text">
             {isConceptMode
-              ? 'Drag concept primitives or add a custom concept to start mapping'
-              : 'Drag components from the toolbox to start designing'}
+              ? 'Tap or drag concepts to start mapping'
+              : 'Tap or drag components to start designing'}
           </div>
         </div>
       )}

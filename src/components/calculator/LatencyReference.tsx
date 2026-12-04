@@ -94,21 +94,23 @@ export default function LatencyReference() {
 
         {tab === 'powers' && (
           <div className="powers-grid">
-            <table className="powers-table">
-              <thead>
-                <tr><th>Power</th><th>Approx</th><th>Exact</th><th>Unit</th></tr>
-              </thead>
-              <tbody>
-                {POWERS_OF_TWO.map((row) => (
-                  <tr key={row.power}>
-                    <td className="mono">2^{row.power}</td>
-                    <td>{row.approx}</td>
-                    <td className="mono">{row.exact}</td>
-                    <td>{row.unit}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="powers-table-wrap">
+              <table className="powers-table">
+                <thead>
+                  <tr><th>Power</th><th>Approx</th><th>Exact</th><th>Unit</th></tr>
+                </thead>
+                <tbody>
+                  {POWERS_OF_TWO.map((row) => (
+                    <tr key={row.power}>
+                      <td className="mono">2^{row.power}</td>
+                      <td>{row.approx}</td>
+                      <td className="mono">{row.exact}</td>
+                      <td>{row.unit}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
             <div className="handy-constants">
               {HANDY_CONSTANTS.map((c) => (
                 <div key={c.label} className="handy-constant">

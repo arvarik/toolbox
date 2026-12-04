@@ -10,21 +10,30 @@ import {
   KeyRound,
   Link2,
   LogOut,
+  Mail,
+  Pencil,
   Plus,
+  Send,
+  Settings,
   Shield,
   ShieldCheck,
   Trash2,
   Users,
 } from "lucide-react";
+import { MIN_PASSWORD_LENGTH } from "../../../shared/platform/auth.ts";
 import useAppStore from "../../stores/appStore";
 import {
   adminApi,
   authApi,
+  type AdminSettingsResponse,
   type AdminUserItem,
   type ApiTokenItem,
   type AuditLogEntry,
   type BackupItem,
+  type IdentityItem,
+  type IntegrationsResponse,
   type InvitationItem,
+  type MailConfigResponse,
   type PasskeyItem,
   type SessionItem,
 } from "../../utils/authApi.ts";
@@ -42,14 +51,45 @@ async function runGuarded(fallback: string, fn: () => Promise<void>) {
   }
 }
 
+async function copyTextSafe(text: string, successMessage: string): Promise<boolean> {
+  try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error("Clipboard unavailable");
+    }
+    await navigator.clipboard.writeText(text);
+    useAppStore.getState().addToast({ type: "info", message: successMessage });
+    return true;
+  } catch {
+    useAppStore.getState().addToast({
+      type: "error",
+      message: "Clipboard unavailable in this browser",
+    });
+    return false;
+  }
+}
+
 export function AccountSecuritySection() {
-  const { user, authRequired, localOwnerPresent, isResolved, beginSetup, logout, refresh } =
+  const { user, status, authRequired, localOwnerPresent, isResolved, beginSetup, logout, refresh } =
     useAuth();
   const addToast = useAppStore((s) => s.addToast);
 
   const [tokens, setTokens] = useState<ApiTokenItem[]>([]);
   const [passkeys, setPasskeys] = useState<PasskeyItem[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [identities, setIdentities] = useState<IdentityItem[]>([]);
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+
+  const [profileDisplayName, setProfileDisplayName] = useState("");
+  const [profileUsername, setProfileUsername] = useState("");
+  const [profileEmail, setProfileEmail] = useState("");
+  const [profileConfirmPassword, setProfileConfirmPassword] = useState("");
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const [renamingPasskeyId, setRenamingPasskeyId] = useState<string | null>(null);
+  const [renamePasskeyValue, setRenamePasskeyValue] = useState("");
+
+  const [oidcConfirmPassword, setOidcConfirmPassword] = useState("");
+  const [oidcBusy, setOidcBusy] = useState(false);
 
   const [tokenName, setTokenName] = useState("");
   const [tokenReadOnly, setTokenReadOnly] = useState(false);
@@ -63,18 +103,35 @@ export function AccountSecuritySection() {
   const loadAccountData = useCallback(async () => {
     if (!isResolved || !authRequired || !user) return;
     try {
-      const [tokRes, pkRes, sessRes] = await Promise.all([
+      const [tokRes, pkRes, sessRes, meRes, idRes] = await Promise.all([
         authApi.listTokens(),
         authApi.listPasskeys(),
         authApi.listSessions(),
+        typeof authApi.getMe === "function" ? authApi.getMe().catch(() => null) : Promise.resolve(null),
+        typeof authApi.listIdentities === "function"
+          ? authApi.listIdentities().catch(() => null)
+          : Promise.resolve(null),
       ]);
       setTokens(tokRes.tokens.filter((t) => !t.revokedAt));
       setPasskeys(pkRes.passkeys);
       setSessions(sessRes.sessions);
+      if (meRes) {
+        setPendingEmail(meRes.pendingEmail);
+      }
+      if (idRes) {
+        setIdentities(idRes.identities);
+      }
     } catch {
       // Ignore transient load failures
     }
   }, [isResolved, authRequired, user]);
+
+  useEffect(() => {
+    if (!user) return;
+    setProfileDisplayName(user.displayName ?? "");
+    setProfileUsername(user.username);
+    setProfileEmail(user.email);
+  }, [user]);
 
   useEffect(() => {
     void loadAccountData();
@@ -155,6 +212,90 @@ export function AccountSecuritySection() {
       addToast({ type: "info", message: "Passkey removed" });
     });
 
+  const handleSavePasskeyName = async (id: string) => {
+    const trimmed = renamePasskeyValue.trim();
+    if (!trimmed) return;
+    await runGuarded("Could not rename passkey", async () => {
+      await authApi.renamePasskey(id, trimmed);
+      setRenamingPasskeyId(null);
+      setRenamePasskeyValue("");
+      await loadAccountData();
+      addToast({ type: "success", message: "Passkey renamed" });
+    });
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const emailChanged =
+      profileEmail.trim().toLowerCase() !== user.email.trim().toLowerCase();
+    setSavingProfile(true);
+    try {
+      await runGuarded("Could not update profile", async () => {
+        const res = await authApi.updateProfile({
+          displayName: profileDisplayName.trim() || null,
+          username: profileUsername.trim(),
+          ...(emailChanged ? { email: profileEmail.trim() } : {}),
+          ...(emailChanged ? { currentPassword: profileConfirmPassword } : {}),
+        });
+        setProfileConfirmPassword("");
+        setPendingEmail(res.pendingEmail);
+        await refresh();
+        addToast({
+          type: "success",
+          message: res.pendingEmail
+            ? `Confirmation sent to ${res.pendingEmail}`
+            : "Profile updated",
+        });
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleCancelEmailChange = () =>
+    runGuarded("Could not cancel email change", async () => {
+      await authApi.cancelEmailChange();
+      setPendingEmail(null);
+      addToast({ type: "info", message: "Pending email change cancelled" });
+    });
+
+  const handleLinkOidc = async () => {
+    if (!oidcConfirmPassword) {
+      addToast({ type: "error", message: "Enter your password to link SSO" });
+      return;
+    }
+    setOidcBusy(true);
+    try {
+      await runGuarded("Could not start SSO link", async () => {
+        const { url } = await authApi.startOidcLink(oidcConfirmPassword);
+        window.location.assign(url);
+      });
+    } finally {
+      setOidcBusy(false);
+    }
+  };
+
+  const handleUnlinkIdentity = async (id: string) => {
+    if (!oidcConfirmPassword) {
+      addToast({ type: "error", message: "Enter your password to unlink SSO" });
+      return;
+    }
+    setOidcBusy(true);
+    try {
+      await runGuarded("Could not unlink SSO identity", async () => {
+        await authApi.unlinkIdentity(id, oidcConfirmPassword);
+        setOidcConfirmPassword("");
+        await loadAccountData();
+        addToast({ type: "info", message: "SSO identity unlinked" });
+      });
+    } finally {
+      setOidcBusy(false);
+    }
+  };
+
+  const emailChanged =
+    profileEmail.trim().toLowerCase() !== user.email.trim().toLowerCase();
+
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     setChangingPassword(true);
@@ -202,6 +343,77 @@ export function AccountSecuritySection() {
           </button>
         </div>
 
+        {/* Profile & Email */}
+        <form
+          onSubmit={handleSaveProfile}
+          className="rounded-xl bg-surface-container p-4 border border-outline-variant space-y-3"
+        >
+          <div className="text-sm font-medium text-on-surface">
+            Profile & Email
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <input
+              type="text"
+              className="input"
+              aria-label="Display name"
+              placeholder="Display name"
+              value={profileDisplayName}
+              onChange={(e) => setProfileDisplayName(e.target.value)}
+            />
+            <input
+              type="text"
+              required
+              className="input"
+              aria-label="Username"
+              placeholder="Username"
+              value={profileUsername}
+              onChange={(e) => setProfileUsername(e.target.value)}
+            />
+            <input
+              type="email"
+              required
+              className="input"
+              aria-label="Email address"
+              placeholder="Email address"
+              value={profileEmail}
+              onChange={(e) => setProfileEmail(e.target.value)}
+            />
+          </div>
+          {emailChanged && (
+            <input
+              type="password"
+              required
+              autoComplete="current-password"
+              aria-label="Password to confirm email change"
+              placeholder="Confirm password to change email"
+              value={profileConfirmPassword}
+              onChange={(e) => setProfileConfirmPassword(e.target.value)}
+              className="input"
+            />
+          )}
+          {pendingEmail && (
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-primary/10 px-3 py-2 text-xs text-on-primary-wash border border-primary/30 flex-wrap">
+              <span>
+                Pending confirmation: <strong>{pendingEmail}</strong>
+              </span>
+              <button
+                type="button"
+                className="underline font-medium"
+                onClick={() => void handleCancelEmailChange()}
+              >
+                Cancel pending change
+              </button>
+            </div>
+          )}
+          <button
+            type="submit"
+            className="btn btn-secondary"
+            disabled={savingProfile || !profileUsername.trim() || !profileEmail.trim()}
+          >
+            {savingProfile ? "Saving..." : "Save Profile"}
+          </button>
+        </form>
+
         {/* Password Change */}
         <form
           onSubmit={handlePasswordChange}
@@ -223,9 +435,9 @@ export function AccountSecuritySection() {
             <input
               type="password"
               required
-              minLength={12}
+              minLength={MIN_PASSWORD_LENGTH}
               autoComplete="new-password"
-              placeholder="New password (12+ chars)"
+              placeholder={`New password (${MIN_PASSWORD_LENGTH}+ chars)`}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               className="input"
@@ -262,25 +474,134 @@ export function AccountSecuritySection() {
           </div>
           {passkeys.length > 0 && (
             <div className="space-y-1.5">
-              {passkeys.map((pk) => (
-                <div
-                  key={pk.id}
-                  className="flex items-center justify-between rounded-lg bg-surface-container-lowest px-3 py-2 text-xs border border-outline-variant"
-                >
-                  <span className="text-on-surface font-medium">{pk.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeletePasskey(pk.id)}
-                    className="text-danger hover:underline inline-flex items-center gap-1"
+              {passkeys.map((pk) => {
+                const isRenaming = renamingPasskeyId === pk.id;
+                return (
+                  <div
+                    key={pk.id}
+                    className="flex items-center justify-between rounded-lg bg-surface-container-lowest px-3 py-2 text-xs border border-outline-variant gap-2 flex-wrap"
                   >
-                    <Trash2 size={12} />
-                    Remove
-                  </button>
-                </div>
-              ))}
+                    {isRenaming ? (
+                      <div className="flex items-center gap-2 flex-1 min-w-44">
+                        <input
+                          type="text"
+                          className="input flex-1 text-xs"
+                          aria-label={`Rename ${pk.name}`}
+                          value={renamePasskeyValue}
+                          onChange={(e) => setRenamePasskeyValue(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => void handleSavePasskeyName(pk.id)}
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            setRenamingPasskeyId(null);
+                            setRenamePasskeyValue("");
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-on-surface font-medium">{pk.name}</span>
+                    )}
+                    {!isRenaming && (
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingPasskeyId(pk.id);
+                            setRenamePasskeyValue(pk.name);
+                          }}
+                          className="text-on-surface-variant hover:text-on-surface inline-flex items-center gap-1"
+                        >
+                          <Pencil size={12} />
+                          Rename
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeletePasskey(pk.id)}
+                          className="text-danger hover:underline inline-flex items-center gap-1"
+                        >
+                          <Trash2 size={12} />
+                          Remove
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
+
+        {/* Connected SSO Identities */}
+        {(status?.oidc || identities.length > 0) && (
+          <div className="rounded-xl bg-surface-container p-4 border border-outline-variant space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <div className="text-sm font-medium text-on-surface">
+                  Single Sign-On ({status?.oidc?.name || "OIDC"})
+                </div>
+                <p className="text-xs text-on-surface-variant">
+                  Link or unlink your external SSO identity using your password.
+                </p>
+              </div>
+              {status?.oidc && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={oidcBusy || !oidcConfirmPassword}
+                  onClick={() => void handleLinkOidc()}
+                >
+                  <Link2 size={14} />
+                  Link {status.oidc.name}
+                </button>
+              )}
+            </div>
+            <input
+              type="password"
+              autoComplete="current-password"
+              aria-label="Password to confirm SSO change"
+              placeholder="Password to confirm SSO link/unlink"
+              value={oidcConfirmPassword}
+              onChange={(e) => setOidcConfirmPassword(e.target.value)}
+              className="input text-xs"
+            />
+            {identities.length > 0 && (
+              <div className="space-y-1.5">
+                {identities.map((id) => (
+                  <div
+                    key={id.id}
+                    className="flex items-center justify-between rounded-lg bg-surface-container-lowest px-3 py-2 text-xs border border-outline-variant gap-2"
+                  >
+                    <div className="truncate">
+                      <span className="font-medium text-on-surface">{id.issuer}</span>
+                      {id.email && (
+                        <span className="text-on-surface-variant"> · {id.email}</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={oidcBusy}
+                      onClick={() => void handleUnlinkIdentity(id.id)}
+                      className="text-danger hover:underline inline-flex items-center gap-1 shrink-0"
+                    >
+                      <Trash2 size={12} />
+                      Unlink
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Personal API Tokens */}
         <div className="rounded-xl bg-surface-container p-4 border border-outline-variant space-y-3">
@@ -307,9 +628,12 @@ export function AccountSecuritySection() {
                   type="button"
                   className="btn btn-secondary"
                   onClick={() => {
-                    void navigator.clipboard?.writeText(revealedToken);
-                    setCopiedToken(true);
-                    setTimeout(() => setCopiedToken(false), 2000);
+                    void copyTextSafe(revealedToken, "Token copied").then((ok) => {
+                      if (ok) {
+                        setCopiedToken(true);
+                        setTimeout(() => setCopiedToken(false), 2000);
+                      }
+                    });
                   }}
                 >
                   {copiedToken ? <Check size={14} /> : <Copy size={14} />}
@@ -404,14 +728,48 @@ export function AccountSecuritySection() {
 }
 
 export function InstanceAdminSection() {
-  const { authRequired, isAdmin, isResolved, user: me } = useAuth();
+  const { authRequired, isAdmin, isResolved, user: me, refresh } = useAuth();
   const addToast = useAppStore((s) => s.addToast);
 
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [invitations, setInvitations] = useState<InvitationItem[]>([]);
   const [backups, setBackups] = useState<BackupItem[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditLogEntry[]>([]);
+  const [adminSettings, setAdminSettings] = useState<AdminSettingsResponse | null>(null);
   const [registrationOpen, setRegistrationOpen] = useState(false);
+
+  const [instanceNameInput, setInstanceNameInput] = useState("");
+  const [sessionTtlInput, setSessionTtlInput] = useState("30");
+  const [magicLinkSignInInput, setMagicLinkSignInInput] = useState(false);
+  const [backupIntervalInput, setBackupIntervalInput] = useState("24");
+  const [backupKeepInput, setBackupKeepInput] = useState("7");
+  const [savingPolicy, setSavingPolicy] = useState(false);
+
+  const [newUsername, setNewUsername] = useState("");
+  const [newEmail, setNewEmail] = useState("");
+  const [newRole, setNewRole] = useState<"member" | "admin">("member");
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+
+  const [mailConfig, setMailConfig] = useState<MailConfigResponse | null>(null);
+  const [smtpHost, setSmtpHost] = useState("");
+  const [smtpPort, setSmtpPort] = useState("587");
+  const [smtpSecure, setSmtpSecure] = useState(false);
+  const [smtpUser, setSmtpUser] = useState("");
+  const [smtpPassword, setSmtpPassword] = useState("");
+  const [smtpFrom, setSmtpFrom] = useState("");
+  const [smtpReplyTo, setSmtpReplyTo] = useState("");
+  const [testRecipient, setTestRecipient] = useState("");
+  const [savingMail, setSavingMail] = useState(false);
+  const [testingMail, setTestingMail] = useState(false);
+
+  const [integrations, setIntegrations] = useState<IntegrationsResponse | null>(null);
+  const [oidcIssuer, setOidcIssuer] = useState("");
+  const [oidcClientId, setOidcClientId] = useState("");
+  const [oidcClientSecret, setOidcClientSecret] = useState("");
+  const [oidcName, setOidcName] = useState("SSO");
+  const [oidcMatchByEmail, setOidcMatchByEmail] = useState(false);
+  const [savingOidc, setSavingOidc] = useState(false);
 
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"member" | "admin">("member");
@@ -425,20 +783,46 @@ export function InstanceAdminSection() {
   const loadAdminData = useCallback(async () => {
     if (!isResolved || !authRequired || !isAdmin) return;
     try {
-      const [uRes, invRes, setRes, bkRes, audRes] = await Promise.all([
+      const [uRes, invRes, setRes, bkRes, audRes, mailRes, intRes] = await Promise.all([
         adminApi.listUsers(),
         adminApi.listInvitations(),
         adminApi.getSettings(),
         adminApi.listBackups(),
         adminApi.listAudit(25),
+        typeof adminApi.getMail === "function" ? adminApi.getMail().catch(() => null) : Promise.resolve(null),
+        typeof adminApi.getIntegrations === "function"
+          ? adminApi.getIntegrations().catch(() => null)
+          : Promise.resolve(null),
       ]);
       setUsers(uRes.users);
       setInvitations(
         invRes.invitations.filter((i) => !i.revokedAt && !i.acceptedAt),
       );
+      setAdminSettings(setRes);
       setRegistrationOpen(setRes.registrationOpen);
+      setInstanceNameInput(setRes.instanceName ?? "");
+      setSessionTtlInput(String(setRes.sessionTtlDays ?? 30));
+      setMagicLinkSignInInput(Boolean(setRes.magicLinkSignIn));
+      setBackupIntervalInput(String(setRes.backupIntervalHours ?? 24));
+      setBackupKeepInput(String(setRes.backupKeep ?? 7));
       setBackups(bkRes.backups);
       setAuditEntries(audRes.entries);
+      if (mailRes) {
+        setMailConfig(mailRes);
+        setSmtpHost(mailRes.host ?? "");
+        setSmtpPort(String(mailRes.port || 587));
+        setSmtpSecure(Boolean(mailRes.secure));
+        setSmtpUser(mailRes.user ?? "");
+        setSmtpFrom(mailRes.from ?? "");
+        setSmtpReplyTo(mailRes.replyTo ?? "");
+      }
+      if (intRes) {
+        setIntegrations(intRes);
+        setOidcIssuer(intRes.oidc.issuer ?? "");
+        setOidcClientId(intRes.oidc.clientId ?? "");
+        setOidcName(intRes.oidc.name ?? "SSO");
+        setOidcMatchByEmail(Boolean(intRes.oidc.matchByEmail));
+      }
     } catch {
       // Ignore transient errors
     }
@@ -490,6 +874,165 @@ export function InstanceAdminSection() {
       else await adminApi.disableUser(u.id);
       await loadAdminData();
     });
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newUsername.trim() || !newEmail.trim()) return;
+    setCreatingUser(true);
+    try {
+      await runGuarded("Could not create account", async () => {
+        const res = await adminApi.createUser({
+          username: newUsername.trim(),
+          email: newEmail.trim(),
+          role: newRole,
+        });
+        setNewUsername("");
+        setNewEmail("");
+        if (res.temporaryPassword) {
+          setTempPasswordInfo({
+            username: res.user.username,
+            password: res.temporaryPassword,
+          });
+        }
+        await loadAdminData();
+        addToast({ type: "success", message: `Created @${res.user.username}` });
+      });
+    } finally {
+      setCreatingUser(false);
+    }
+  };
+
+  const handleRoleChange = (u: AdminUserItem, role: "admin" | "member") =>
+    runGuarded("Role update failed", async () => {
+      await adminApi.updateUser(u.id, { role });
+      await loadAdminData();
+      addToast({ type: "success", message: `Updated @${u.username} to ${role}` });
+    });
+
+  const handleSendResetLink = (u: AdminUserItem) =>
+    runGuarded("Could not send reset email", async () => {
+      await adminApi.sendResetLink(u.id);
+      addToast({ type: "success", message: `Password reset link emailed to @${u.username}` });
+    });
+
+  const handleDeleteUser = (u: AdminUserItem) =>
+    runGuarded("Could not delete account", async () => {
+      await adminApi.deleteUser(u.id, "purge");
+      setConfirmDeleteUserId(null);
+      await loadAdminData();
+      addToast({ type: "info", message: `Deleted @${u.username}` });
+    });
+
+  const handleSaveInstancePolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPolicy(true);
+    try {
+      await runGuarded("Could not save instance settings", async () => {
+        const ttl = Number.parseInt(sessionTtlInput, 10);
+        const interval = Number.parseInt(backupIntervalInput, 10);
+        const keep = Number.parseInt(backupKeepInput, 10);
+        await adminApi.updateSettings({
+          instanceName: instanceNameInput.trim(),
+          ...(Number.isFinite(ttl) ? { sessionTtlDays: ttl } : {}),
+          ...(adminSettings?.mailConfigured ? { magicLinkSignIn: magicLinkSignInInput } : {}),
+          ...(adminSettings?.backupIntervalHoursSource !== "env" && Number.isFinite(interval)
+            ? { backupIntervalHours: interval }
+            : {}),
+          ...(adminSettings?.backupKeepSource !== "env" && Number.isFinite(keep)
+            ? { backupKeep: keep }
+            : {}),
+        });
+        await Promise.all([loadAdminData(), refresh()]);
+        addToast({ type: "success", message: "Instance settings updated" });
+      });
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  const handleSaveMail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingMail(true);
+    try {
+      await runGuarded("Could not save mail settings", async () => {
+        const portNum = Number.parseInt(smtpPort, 10) || 587;
+        const saved = await adminApi.saveMail({
+          host: smtpHost.trim(),
+          port: portNum,
+          secure: smtpSecure,
+          user: smtpUser.trim(),
+          ...(smtpPassword ? { password: smtpPassword } : {}),
+          from: smtpFrom.trim(),
+          replyTo: smtpReplyTo.trim(),
+        });
+        setMailConfig(saved);
+        setSmtpPassword("");
+        await loadAdminData();
+        addToast({ type: "success", message: "SMTP mail settings saved" });
+      });
+    } finally {
+      setSavingMail(false);
+    }
+  };
+
+  const handleTestMail = async () => {
+    setTestingMail(true);
+    try {
+      await runGuarded("Test email failed", async () => {
+        const res = await adminApi.testMail(testRecipient.trim() || undefined);
+        addToast({ type: "success", message: `Test email sent to ${res.sentTo}` });
+      });
+    } finally {
+      setTestingMail(false);
+    }
+  };
+
+  const handleClearMail = () =>
+    runGuarded("Could not clear mail settings", async () => {
+      const next = await adminApi.deleteMail();
+      setMailConfig(next);
+      setSmtpPassword("");
+      await loadAdminData();
+      addToast({ type: "info", message: "SMTP mail configuration cleared" });
+    });
+
+  const handleSaveOidc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingOidc(true);
+    try {
+      await runGuarded("Could not save SSO integration", async () => {
+        const res = await adminApi.saveIntegrations({
+          oidc: {
+            issuer: oidcIssuer.trim(),
+            clientId: oidcClientId.trim(),
+            ...(oidcClientSecret.trim() ? { clientSecret: oidcClientSecret.trim() } : {}),
+            name: oidcName.trim() || "SSO",
+            matchByEmail: oidcMatchByEmail,
+          },
+        });
+        setIntegrations(res);
+        setOidcClientSecret("");
+        await Promise.all([loadAdminData(), refresh()]);
+        addToast({ type: "success", message: "OIDC SSO configured" });
+      });
+    } finally {
+      setSavingOidc(false);
+    }
+  };
+
+  const handleDisableOidc = async () => {
+    setSavingOidc(true);
+    try {
+      await runGuarded("Could not disable SSO integration", async () => {
+        const res = await adminApi.saveIntegrations({ oidc: null });
+        setIntegrations(res);
+        await Promise.all([loadAdminData(), refresh()]);
+        addToast({ type: "info", message: "OIDC SSO disabled" });
+      });
+    } finally {
+      setSavingOidc(false);
+    }
+  };
 
   const handleCreateBackup = async () => {
     setCreatingBackup(true);
@@ -555,10 +1098,7 @@ export function InstanceAdminSection() {
               <button
                 type="button"
                 className="btn btn-secondary"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(latestInviteUrl);
-                  addToast({ type: "info", message: "Invite URL copied" });
-                }}
+                onClick={() => void copyTextSafe(latestInviteUrl, "Invite URL copied")}
               >
                 <Copy size={13} />
                 Copy
@@ -605,7 +1145,11 @@ export function InstanceAdminSection() {
                   <button
                     type="button"
                     onClick={() =>
-                      void adminApi.revokeInvitation(inv.id).then(loadAdminData)
+                      void runGuarded("Could not revoke invitation", async () => {
+                        await adminApi.revokeInvitation(inv.id);
+                        await loadAdminData();
+                        addToast({ type: "info", message: "Invitation revoked" });
+                      })
                     }
                     className="text-danger hover:underline"
                   >
@@ -623,6 +1167,42 @@ export function InstanceAdminSection() {
             <Users size={15} />
             Accounts ({users.length})
           </div>
+          <form
+            onSubmit={handleCreateUser}
+            className="flex items-center gap-2 flex-wrap"
+          >
+            <input
+              type="text"
+              className="input flex-1 min-w-32 text-xs"
+              placeholder="New username"
+              value={newUsername}
+              onChange={(e) => setNewUsername(e.target.value)}
+            />
+            <input
+              type="email"
+              className="input flex-1 min-w-44 text-xs"
+              placeholder="User email"
+              value={newEmail}
+              onChange={(e) => setNewEmail(e.target.value)}
+            />
+            <select
+              aria-label="New user role"
+              value={newRole}
+              onChange={(e) => setNewRole(e.target.value as "member" | "admin")}
+              className="rounded-lg bg-surface-container-lowest border border-outline-variant px-2.5 py-2 text-xs text-on-surface"
+            >
+              <option value="member">Member</option>
+              <option value="admin">Admin</option>
+            </select>
+            <button
+              type="submit"
+              className="btn btn-secondary"
+              disabled={creatingUser || !newUsername.trim() || !newEmail.trim()}
+            >
+              <Plus size={14} />
+              {creatingUser ? "Creating..." : "Create User"}
+            </button>
+          </form>
           {tempPasswordInfo && (
             <div className="rounded-lg bg-primary/10 p-3 border border-primary/30 text-xs text-on-primary-wash">
               Temporary password for <strong>@{tempPasswordInfo.username}</strong>
@@ -645,7 +1225,18 @@ export function InstanceAdminSection() {
                   </span>
                 </div>
                 {u.id !== me?.id && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <select
+                      aria-label={`Role for ${u.username}`}
+                      value={u.role === "admin" ? "admin" : "member"}
+                      onChange={(e) =>
+                        void handleRoleChange(u, e.target.value as "admin" | "member")
+                      }
+                      className="rounded border border-outline-variant bg-surface-container px-1.5 py-0.5 text-xs text-on-surface"
+                    >
+                      <option value="member">member</option>
+                      <option value="admin">admin</option>
+                    </select>
                     <button
                       type="button"
                       onClick={() => void handleResetUserPassword(u)}
@@ -653,6 +1244,15 @@ export function InstanceAdminSection() {
                     >
                       Reset password
                     </button>
+                    {adminSettings?.mailLinksReady && u.email && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSendResetLink(u)}
+                        className="text-on-surface-variant hover:text-on-surface"
+                      >
+                        Email reset link
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleToggleUserStatus(u)}
@@ -660,12 +1260,293 @@ export function InstanceAdminSection() {
                     >
                       {u.status === "disabled" ? "Enable" : "Disable"}
                     </button>
+                    {confirmDeleteUserId === u.id ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteUser(u)}
+                        className="text-danger font-semibold hover:underline"
+                      >
+                        Confirm Purge
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteUserId(u.id)}
+                        className="text-danger hover:underline"
+                      >
+                        Delete
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
             ))}
           </div>
         </div>
+
+        {/* Instance Settings & Retention */}
+        {adminSettings && (
+          <form
+            onSubmit={handleSaveInstancePolicy}
+            className="rounded-xl bg-surface-container p-4 border border-outline-variant space-y-3"
+          >
+            <div className="flex items-center gap-2 text-sm font-medium text-on-surface">
+              <Settings size={15} />
+              Instance & Session Policy
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <label className="block space-y-1 text-xs text-on-surface-variant">
+                <span>Instance name</span>
+                <input
+                  type="text"
+                  className="input text-xs"
+                  value={instanceNameInput}
+                  maxLength={adminSettings.instanceNameMax ?? 200}
+                  onChange={(e) => setInstanceNameInput(e.target.value)}
+                />
+              </label>
+              <label className="block space-y-1 text-xs text-on-surface-variant">
+                <span>Session TTL (days)</span>
+                <input
+                  type="number"
+                  className="input text-xs"
+                  min={adminSettings.sessionTtlRange?.min ?? 1}
+                  max={adminSettings.sessionTtlRange?.max ?? 365}
+                  value={sessionTtlInput}
+                  onChange={(e) => setSessionTtlInput(e.target.value)}
+                />
+              </label>
+              <label className="block space-y-1 text-xs text-on-surface-variant">
+                <span>Auto-backup interval (h)</span>
+                <input
+                  type="number"
+                  className="input text-xs"
+                  min={0}
+                  max={168}
+                  disabled={adminSettings.backupIntervalHoursSource === "env"}
+                  value={backupIntervalInput}
+                  onChange={(e) => setBackupIntervalInput(e.target.value)}
+                />
+              </label>
+              <label className="block space-y-1 text-xs text-on-surface-variant">
+                <span>Backups kept</span>
+                <input
+                  type="number"
+                  className="input text-xs"
+                  min={1}
+                  max={50}
+                  disabled={adminSettings.backupKeepSource === "env"}
+                  value={backupKeepInput}
+                  onChange={(e) => setBackupKeepInput(e.target.value)}
+                />
+              </label>
+            </div>
+            {adminSettings.mailConfigured && (
+              <label className="inline-flex items-center gap-2 text-xs text-on-surface-variant cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={magicLinkSignInInput}
+                  onChange={(e) => setMagicLinkSignInInput(e.target.checked)}
+                />
+                Allow passwordless email magic-link sign-in
+              </label>
+            )}
+            <div>
+              <button
+                type="submit"
+                className="btn btn-secondary"
+                disabled={savingPolicy}
+              >
+                {savingPolicy ? "Saving..." : "Save Policy"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Outgoing SMTP Mail */}
+        {mailConfig && (
+          <form
+            onSubmit={handleSaveMail}
+            className="rounded-xl bg-surface-container p-4 border border-outline-variant space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-sm font-medium text-on-surface">
+                <Mail size={15} />
+                Outgoing SMTP Mail ({mailConfig.source})
+              </div>
+              {mailConfig.source === "db" && (
+                <button
+                  type="button"
+                  onClick={() => void handleClearMail()}
+                  className="text-danger text-xs hover:underline"
+                >
+                  Clear Mail Config
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input
+                type="text"
+                required
+                className="input text-xs"
+                placeholder="SMTP host"
+                value={smtpHost}
+                onChange={(e) => setSmtpHost(e.target.value)}
+              />
+              <input
+                type="number"
+                required
+                className="input text-xs"
+                placeholder="Port (587)"
+                value={smtpPort}
+                onChange={(e) => setSmtpPort(e.target.value)}
+              />
+              <input
+                type="text"
+                required
+                className="input text-xs"
+                placeholder="From address"
+                value={smtpFrom}
+                onChange={(e) => setSmtpFrom(e.target.value)}
+              />
+              <input
+                type="text"
+                className="input text-xs"
+                placeholder="SMTP username"
+                value={smtpUser}
+                onChange={(e) => setSmtpUser(e.target.value)}
+              />
+              <input
+                type="password"
+                className="input text-xs"
+                placeholder={mailConfig.hasPassword ? "Password (set — blank keeps)" : "SMTP password"}
+                value={smtpPassword}
+                onChange={(e) => setSmtpPassword(e.target.value)}
+              />
+              <input
+                type="text"
+                className="input text-xs"
+                placeholder="Reply-To (optional)"
+                value={smtpReplyTo}
+                onChange={(e) => setSmtpReplyTo(e.target.value)}
+              />
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs text-on-surface-variant cursor-pointer">
+              <input
+                type="checkbox"
+                checked={smtpSecure}
+                onChange={(e) => setSmtpSecure(e.target.checked)}
+              />
+              Use TLS (SMTPS)
+            </label>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button type="submit" className="btn btn-secondary" disabled={savingMail}>
+                {savingMail ? "Saving..." : "Save Mail Settings"}
+              </button>
+              <input
+                type="email"
+                className="input text-xs max-w-56"
+                placeholder="Test recipient (defaults to you)"
+                value={testRecipient}
+                onChange={(e) => setTestRecipient(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={testingMail}
+                onClick={() => void handleTestMail()}
+              >
+                <Send size={13} />
+                {testingMail ? "Sending..." : "Send Test Email"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* OIDC SSO Integration */}
+        {integrations && (
+          <form
+            onSubmit={handleSaveOidc}
+            className="rounded-xl bg-surface-container p-4 border border-outline-variant space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-sm font-medium text-on-surface">
+                <ShieldCheck size={15} />
+                OIDC Single Sign-On ({integrations.oidc.configured ? integrations.oidc.source : "disabled"})
+              </div>
+              {integrations.oidc.configured && integrations.oidc.source !== "env" && (
+                <button
+                  type="button"
+                  disabled={savingOidc}
+                  onClick={() => void handleDisableOidc()}
+                  className="text-danger text-xs hover:underline"
+                >
+                  Disable SSO
+                </button>
+              )}
+            </div>
+            <div className="text-xs text-on-surface-variant">
+              Redirect URI: <code className="font-mono text-on-surface">{integrations.oidc.redirectUri}</code>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="url"
+                required
+                disabled={integrations.oidc.source === "env"}
+                className="input text-xs"
+                placeholder="Issuer URL (https://...)"
+                value={oidcIssuer}
+                onChange={(e) => setOidcIssuer(e.target.value)}
+              />
+              <input
+                type="text"
+                required
+                disabled={integrations.oidc.source === "env"}
+                className="input text-xs"
+                placeholder="Display name (e.g. Okta)"
+                value={oidcName}
+                onChange={(e) => setOidcName(e.target.value)}
+              />
+              <input
+                type="text"
+                required
+                disabled={integrations.oidc.source === "env"}
+                className="input text-xs"
+                placeholder="Client ID"
+                value={oidcClientId}
+                onChange={(e) => setOidcClientId(e.target.value)}
+              />
+              <input
+                type="password"
+                disabled={integrations.oidc.source === "env"}
+                className="input text-xs"
+                placeholder={
+                  integrations.oidc.clientSecretPreview
+                    ? `Secret (${integrations.oidc.clientSecretPreview})`
+                    : "Client secret (optional for PKCE)"
+                }
+                value={oidcClientSecret}
+                onChange={(e) => setOidcClientSecret(e.target.value)}
+              />
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs text-on-surface-variant cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={integrations.oidc.source === "env"}
+                checked={oidcMatchByEmail}
+                onChange={(e) => setOidcMatchByEmail(e.target.checked)}
+              />
+              Auto-link accounts by verified email
+            </label>
+            {integrations.oidc.source !== "env" && (
+              <div>
+                <button type="submit" className="btn btn-secondary" disabled={savingOidc}>
+                  {savingOidc ? "Saving..." : "Save SSO"}
+                </button>
+              </div>
+            )}
+          </form>
+        )}
 
         {/* Online SQLite Backups */}
         <div className="rounded-xl bg-surface-container p-4 border border-outline-variant space-y-3">

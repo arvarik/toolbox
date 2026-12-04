@@ -94,9 +94,12 @@ export interface FeynmanEvaluateResult extends EvaluationFeedback {
 }
 
 export interface CanvasCritiqueResult extends EvaluationFeedback {
+  critiqueId?: string;
   boardId: string;
   kitId: string;
   mode: "concept" | "architecture";
+  goal?: string;
+  createdAt?: string;
 }
 
 export const drillsApi = {
@@ -173,6 +176,10 @@ export const feynmanApi = {
 };
 
 export const canvasCritiqueApi = {
+  listCritiques: (boardId: string) =>
+    request<{ critiques: CanvasCritiqueResult[] }>(
+      `/boards/${encodeURIComponent(boardId)}/critiques`,
+    ),
   critique: (
     boardId: string,
     payload: {

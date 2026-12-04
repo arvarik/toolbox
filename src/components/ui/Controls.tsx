@@ -6,9 +6,10 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react'
-import { Check, ChevronDown, HelpCircle, Sparkles } from 'lucide-react'
+import { Check, ChevronDown, HelpCircle, Sparkles, X } from 'lucide-react'
 
 /* ═══════════════════════════════════════════════════════════════════════════
    1. HARDWARE TACTILE BUTTONS & KEYCAPS (0.97 RECESSED PRESS)
@@ -321,6 +322,7 @@ export function SelectPopover<T extends string>({
   const [focusIdx, setFocusIdx] = useState(0)
   const wrapRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const suppressNextClickRef = useRef(false)
   const listboxId = useId()
 
   const current = options.find((o) => o.value === value) ?? options[0]
@@ -355,11 +357,21 @@ export function SelectPopover<T extends string>({
     setOpen((o) => !o)
   }
 
+  const handleTriggerClick = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    if (suppressNextClickRef.current && e.detail === 0) {
+      suppressNextClickRef.current = false
+      return
+    }
+    suppressNextClickRef.current = false
+    toggleOpen()
+  }
+
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (options.length === 0) return
     if (!open) {
       if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
+        if (e.key === ' ') suppressNextClickRef.current = true
         toggleOpen()
       }
       return
@@ -372,6 +384,7 @@ export function SelectPopover<T extends string>({
       setFocusIdx((i) => (i - 1 + options.length) % options.length)
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
+      if (e.key === ' ') suppressNextClickRef.current = true
       const picked = options[focusIdx]
       if (picked) onChange(picked.value)
       setOpen(false)
@@ -390,7 +403,14 @@ export function SelectPopover<T extends string>({
       : `top-[calc(100%+6px)] ${align === 'right' ? 'right-0' : 'left-0'}`
 
   return (
-    <div ref={wrapRef} onKeyDown={handleKeyDown} className={`relative inline-block ${className}`}>
+    <div
+      ref={wrapRef}
+      onKeyDown={handleKeyDown}
+      onKeyUp={(e) => {
+        if (e.key === ' ') e.preventDefault()
+      }}
+      className={`relative inline-block ${className}`}
+    >
       <button
         ref={triggerRef}
         id={triggerId}
@@ -400,7 +420,7 @@ export function SelectPopover<T extends string>({
         aria-controls={listboxId}
         aria-label={ariaLabel}
         title={title ?? ariaLabel}
-        onClick={toggleOpen}
+        onClick={handleTriggerClick}
         className={`inline-flex w-full cursor-pointer items-center justify-between border border-[var(--color-line-strong)] bg-[var(--color-surface-elevated)] font-medium whitespace-nowrap text-[var(--color-ink)] shadow-[var(--shadow-hairline)] transition-colors hover:bg-[var(--color-surface-hover)] active:scale-[0.98] ${triggerSize}`}
       >
         <span className="flex min-w-0 items-center gap-1.5 truncate">
@@ -531,21 +551,27 @@ export function ToastStack({
       {toasts.map((t) => (
         <div
           key={t.id}
-          onClick={() => onDismiss(t.id)}
-          className="animate-popover-enter pointer-events-auto flex max-w-sm cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-surface-elevated)] px-3.5 py-2.5 text-[13px] shadow-[var(--shadow-float)]"
+          role="status"
+          className="animate-popover-enter pointer-events-auto flex max-w-sm items-center gap-2.5 rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-surface-elevated)] px-3.5 py-2.5 text-[13px] shadow-[var(--shadow-float)]"
         >
-          {t.icon ?? <Sparkles size={13} className="shrink-0 text-[var(--color-brand)]" />}
-          <div className="min-w-0 flex-1">
-            <div className="font-medium text-[var(--color-ink)]">{t.title}</div>
-            {t.detail && (
-              <div className="truncate text-[11.5px] text-[var(--color-ink-muted)]">{t.detail}</div>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => onDismiss(t.id)}
+            aria-label={`Dismiss ${t.title}`}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 border-0 bg-transparent p-0 text-left"
+          >
+            {t.icon ?? <Sparkles size={13} className="shrink-0 text-[var(--color-brand)]" />}
+            <div className="min-w-0 flex-1">
+              <div className="font-medium text-[var(--color-ink)]">{t.title}</div>
+              {t.detail && (
+                <div className="truncate text-[11.5px] text-[var(--color-ink-muted)]">{t.detail}</div>
+              )}
+            </div>
+          </button>
           {t.action && (
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation()
+              onClick={() => {
                 t.action?.onClick()
                 onDismiss(t.id)
               }}
@@ -554,6 +580,14 @@ export function ToastStack({
               {t.action.label}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => onDismiss(t.id)}
+            aria-label="Dismiss notification"
+            className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--color-ink-faint)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)]"
+          >
+            <X size={12} />
+          </button>
         </div>
       ))}
     </div>

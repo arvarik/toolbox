@@ -7,6 +7,18 @@ export interface KeyboardShortcutsModalProps {
   onClose?: () => void
 }
 
+export function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return true
+  const raw = navigator.platform || navigator.userAgent || ''
+  return /Mac|iPhone|iPad|iPod/i.test(raw)
+}
+
+export function formatShortcutKey(key: string, isMac = isMacPlatform()): string {
+  if (key === '⌘') return isMac ? '⌘' : 'Ctrl'
+  if (key === '⇧') return isMac ? '⇧' : 'Shift'
+  return key
+}
+
 export const SHORTCUT_SECTIONS = [
   {
     category: 'Global Navigation',
@@ -28,7 +40,7 @@ export const SHORTCUT_SECTIONS = [
       { label: 'Show Shortcut Sheet', keys: ['⌘', '?'] },
       { label: 'Contextual Chat Panel', keys: ['⌘', 'J'] },
       { label: 'Toggle Sidebar', keys: ['⌘', 'B'] },
-      { label: 'Toggle Dark / Light Theme', keys: ['⌘', 'D'] },
+      { label: 'Toggle Dark / Light Theme', keys: ['⌘', '⇧', 'L'] },
     ],
   },
   {
@@ -39,7 +51,7 @@ export const SHORTCUT_SECTIONS = [
       { label: 'Rate: Hard', keys: ['2'] },
       { label: 'Rate: Good', keys: ['3'] },
       { label: 'Rate: Easy', keys: ['4'] },
-      { label: 'Previous / Next Card', keys: ['←', '→'] },
+      { label: 'Previous / Next Card (Study)', keys: ['←', '→'] },
     ],
   },
   {
@@ -66,6 +78,8 @@ export default function KeyboardShortcutsModal({ open, onClose }: KeyboardShortc
   }, [open, onClose])
 
   if (!open) return null
+
+  const isMac = isMacPlatform()
 
   return (
     <div
@@ -114,7 +128,7 @@ export default function KeyboardShortcutsModal({ open, onClose }: KeyboardShortc
                     <span className="text-[var(--color-ink)]">{item.label}</span>
                     <div className="flex items-center gap-1">
                       {item.keys.map((k, kIdx) => (
-                        <Kbd key={kIdx}>{k}</Kbd>
+                        <Kbd key={kIdx}>{formatShortcutKey(k, isMac)}</Kbd>
                       ))}
                     </div>
                   </div>

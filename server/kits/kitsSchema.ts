@@ -295,6 +295,21 @@ function createV2Tables(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_boards_owner_kit ON boards(ownerId, kit_id);
 
+    CREATE TABLE IF NOT EXISTS board_critiques (
+      id TEXT PRIMARY KEY,
+      ownerId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kit_id TEXT NOT NULL REFERENCES kits(id) ON DELETE CASCADE,
+      board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      mode TEXT NOT NULL DEFAULT 'architecture' CHECK (mode IN ('concept', 'architecture')),
+      goal TEXT DEFAULT NULL,
+      score REAL DEFAULT NULL,
+      pass INTEGER NOT NULL DEFAULT 0,
+      feedback_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_board_critiques_owner_board
+      ON board_critiques(ownerId, board_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS chat_sessions (
       id TEXT NOT NULL,
       ownerId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -410,6 +425,8 @@ function ensureV2Indexes(db: Database.Database): void {
       ON feynman_attempts(ownerId, kit_id, node_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_boards_owner_kit_pos
       ON boards(ownerId, kit_id, position, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_board_critiques_owner_board
+      ON board_critiques(ownerId, board_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_sessions_owner_kit_updated
       ON chat_sessions(ownerId, kit_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_kit_sources_owner_kit
@@ -583,6 +600,19 @@ function ensureV2ColumnMigrations(db: Database.Database): void {
       score REAL DEFAULT NULL,
       mastery_eligible INTEGER NOT NULL DEFAULT 0,
       feedback_json TEXT DEFAULT '{}',
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS board_critiques (
+      id TEXT PRIMARY KEY,
+      ownerId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kit_id TEXT NOT NULL REFERENCES kits(id) ON DELETE CASCADE,
+      board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      mode TEXT NOT NULL DEFAULT 'architecture' CHECK (mode IN ('concept', 'architecture')),
+      goal TEXT DEFAULT NULL,
+      score REAL DEFAULT NULL,
+      pass INTEGER NOT NULL DEFAULT 0,
+      feedback_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT DEFAULT (datetime('now'))
     );
   `);
@@ -1015,6 +1045,7 @@ export function initKitsSchema(db: Database.Database): void {
           db.prepare("DELETE FROM rag_chunks_vec WHERE ownerId = ?").run(ownerId);
         }
         db.prepare("DELETE FROM rag_chunks WHERE ownerId = ?").run(ownerId);
+        db.prepare("DELETE FROM board_critiques WHERE ownerId = ?").run(ownerId);
         db.prepare("DELETE FROM guide_highlights WHERE ownerId = ?").run(ownerId);
         db.prepare("DELETE FROM guide_dogears WHERE ownerId = ?").run(ownerId);
         db.prepare("DELETE FROM feynman_attempts WHERE ownerId = ?").run(ownerId);

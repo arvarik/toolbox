@@ -109,11 +109,12 @@ export default function MermaidRenderer({ chart }: MermaidRendererProps) {
           background: 'var(--color-error-subtle)',
           color: 'var(--color-error)',
           borderRadius: 'var(--radius-md)',
+          border: '1px solid var(--color-outline-variant)',
         }}
       >
         <strong>Diagram Error:</strong>
-        <pre style={{ fontSize: '10px', marginTop: 'var(--space-2)' }}>{error}</pre>
-        <pre style={{ fontSize: '10px', marginTop: 'var(--space-2)', opacity: 0.7 }}>{chart}</pre>
+        <pre style={{ fontSize: '11px', marginTop: 'var(--space-2)', whiteSpace: 'pre-wrap' }}>{error}</pre>
+        <pre style={{ fontSize: '11px', marginTop: 'var(--space-2)', color: 'var(--color-on-surface-variant)', whiteSpace: 'pre-wrap' }}>{chart}</pre>
       </div>
     )
   }
@@ -165,8 +166,9 @@ export default function MermaidRenderer({ chart }: MermaidRendererProps) {
           position: 'relative',
           width: '100%',
           zIndex: 1,
-          background: 'var(--color-bg-tertiary)',
-          borderRadius: 'var(--radius-md)',
+          background: 'var(--color-surface-container)',
+          border: '1px solid var(--color-outline-variant)',
+          borderRadius: 'var(--radius-lg)',
           padding: 'var(--space-4)',
           display: 'flex',
           alignItems: 'center',
@@ -184,11 +186,11 @@ export default function MermaidRenderer({ chart }: MermaidRendererProps) {
             position: 'absolute',
             top: 'var(--space-2)',
             right: 'var(--space-2)',
-            background: 'var(--color-bg-secondary)',
-            border: '1px solid var(--color-border)',
+            background: 'var(--color-surface-container-high)',
+            border: '1px solid var(--color-outline-variant)',
             borderRadius: 'var(--radius-sm)',
             padding: '4px',
-            color: 'var(--color-text-secondary)',
+            color: 'var(--color-on-surface-variant)',
             cursor: 'pointer',
             zIndex: 2,
           }}
@@ -216,42 +218,59 @@ export default function MermaidRenderer({ chart }: MermaidRendererProps) {
             style={{
               position: 'fixed',
               inset: 0,
-              width: '100vw',
-              height: '100vh',
               zIndex: 9999,
-              background: 'rgba(0,0,0,0.8)',
+              background: 'rgba(0,0,0,0.72)',
               backdropFilter: 'blur(8px)',
-              padding: 'var(--space-8)',
+              padding: 'var(--space-4)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
             }}
           >
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                setIsExpanded(false)
-              }}
+            <div
+              onClick={(e) => e.stopPropagation()}
               style={{
-                position: 'absolute',
-                top: 'var(--space-4)',
-                right: 'var(--space-4)',
-                background: 'var(--color-bg-secondary)',
-                border: '1px solid var(--color-border)',
-                borderRadius: 'var(--radius-sm)',
-                padding: '4px',
-                color: 'var(--color-text-secondary)',
-                cursor: 'pointer',
-                zIndex: 2,
+                position: 'relative',
+                width: '100%',
+                maxWidth: '92vw',
+                maxHeight: '88vh',
+                overflow: 'auto',
+                background: 'var(--color-surface-card)',
+                border: '1px solid var(--color-outline-variant)',
+                borderRadius: 'var(--radius-xl)',
+                padding: 'var(--space-6)',
+                boxShadow: 'var(--shadow-xl)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
               }}
-              title="Minimize"
-              aria-label="Minimize Diagram"
             >
-              <Minimize2 size={14} />
-            </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setIsExpanded(false)
+                }}
+                style={{
+                  position: 'absolute',
+                  top: 'var(--space-3)',
+                  right: 'var(--space-3)',
+                  background: 'var(--color-surface-container-high)',
+                  border: '1px solid var(--color-outline-variant)',
+                  borderRadius: 'var(--radius-sm)',
+                  padding: '6px',
+                  color: 'var(--color-on-surface-variant)',
+                  cursor: 'pointer',
+                  zIndex: 2,
+                }}
+                title="Minimize"
+                aria-label="Minimize Diagram"
+              >
+                <Minimize2 size={14} />
+              </button>
 
-            {renderDiagramBody(true)}
+              {renderDiagramBody(true)}
+            </div>
           </div>,
           document.body,
         )}

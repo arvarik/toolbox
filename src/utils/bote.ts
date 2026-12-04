@@ -85,7 +85,7 @@ interface LatencyNumberEntry {
 export interface BoteScenario {
   id: string
   name: string
-  emoji: string
+  icon: string
   description: string
   inputs?: Partial<BoteInputs>
 }
@@ -507,13 +507,13 @@ export const SCENARIOS: BoteScenario[] = [
   {
     id: 'custom',
     name: 'Custom',
-    emoji: '🎛️',
+    icon: 'sliders',
     description: 'Your own numbers, no preset assumptions.',
   },
   {
     id: 'url-shortener',
     name: 'URL Shortener',
-    emoji: '🔗',
+    icon: 'link',
     description: 'Tiny payloads, extreme read skew, long retention.',
     inputs: {
       dau: 10_000_000,
@@ -531,7 +531,7 @@ export const SCENARIOS: BoteScenario[] = [
   {
     id: 'video-streaming',
     name: 'Video Streaming',
-    emoji: '🎬',
+    icon: 'film',
     description: 'Huge media objects, CDN-dominated egress.',
     inputs: {
       dau: 50_000_000,
@@ -549,7 +549,7 @@ export const SCENARIOS: BoteScenario[] = [
   {
     id: 'flash-sale',
     name: 'E-Commerce Flash Sale',
-    emoji: '⚡',
+    icon: 'zap',
     description: 'Moderate scale but brutal peak multiplier and write contention.',
     inputs: {
       dau: 5_000_000,
@@ -567,7 +567,7 @@ export const SCENARIOS: BoteScenario[] = [
   {
     id: 'chat-app',
     name: 'Chat / Messaging',
-    emoji: '💬',
+    icon: 'message-square',
     description: 'Write-heavy for consumer apps, fan-out on delivery.',
     inputs: {
       dau: 20_000_000,
@@ -585,7 +585,7 @@ export const SCENARIOS: BoteScenario[] = [
   {
     id: 'social-feed',
     name: 'Social Feed',
-    emoji: '📱',
+    icon: 'smartphone',
     description: 'Classic 100:1 read skew with mixed media.',
     inputs: {
       dau: 100_000_000,
@@ -603,7 +603,7 @@ export const SCENARIOS: BoteScenario[] = [
   {
     id: 'ride-sharing',
     name: 'Ride Sharing',
-    emoji: '🚗',
+    icon: 'car',
     description: 'Constant location writes — near 1:1 read/write ratio.',
     inputs: {
       dau: 8_000_000,

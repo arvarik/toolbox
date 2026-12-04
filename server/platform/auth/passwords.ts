@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
 import { promisify } from "node:util";
+import {
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
+} from "../../../shared/platform/auth.ts";
 
 const scrypt = promisify(crypto.scrypt) as (
   password: crypto.BinaryLike,
@@ -16,8 +20,7 @@ function maxmemFor(N: number, r: number): number {
   return 256 * N * r;
 }
 
-export const MAX_PASSWORD_LENGTH = 1024;
-export const MIN_PASSWORD_LENGTH = 8;
+export { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH };
 
 function normalize(password: string): string {
   return password.normalize("NFKC");

@@ -54,7 +54,7 @@ export default function Toolbox() {
   }, [skeleton, isConceptMode])
 
   const handleDragStart = (
-    e: DragEvent<HTMLDivElement>,
+    e: DragEvent<HTMLButtonElement>,
     item: PaletteItem,
     category: string,
     groupColor: string
@@ -70,12 +70,36 @@ export default function Toolbox() {
     e.dataTransfer.effectAllowed = 'copy'
   }
 
+  const handleAddItem = (item: PaletteItem, category: string, groupColor: string) => {
+    const existing = readStoreNodes(useAppStore.getState())
+    const count = existing.length
+    const resolvedColor = item.color || groupColor
+    const node: BuilderFlowNode = {
+      id: `${item.id}-${Date.now()}`,
+      type: 'component',
+      position: {
+        x: 120 + (count % 4) * 180,
+        y: 100 + Math.floor(count / 4) * 110,
+      },
+      data: {
+        name: item.name,
+        icon: item.icon,
+        category,
+        ...(resolvedColor ? { color: resolvedColor } : {}),
+      },
+    }
+    writeStoreGraph({ nodes: [...existing, node] })
+  }
+
   const handleQuickAddConcept = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     const trimmed = customConceptName.trim()
     if (!trimmed) return
     const existing = readStoreNodes(useAppStore.getState())
     const count = existing.length
+    const defaultGroup = paletteGroups[0]
+    const defaultCategory = defaultGroup?.category || 'Foundations'
+    const defaultColor = defaultGroup?.color || categoryColor(defaultCategory)
     const node: BuilderFlowNode = {
       id: `concept-${Date.now()}`,
       type: 'component',
@@ -86,8 +110,8 @@ export default function Toolbox() {
       data: {
         name: trimmed,
         icon: 'brain',
-        category: 'Foundations',
-        color: '#818cf8',
+        category: defaultCategory,
+        ...(defaultColor ? { color: defaultColor } : {}),
       },
     }
     writeStoreGraph({ nodes: [...existing, node] })
@@ -98,7 +122,6 @@ export default function Toolbox() {
     <div
       className="builder-toolbox"
       id="builder-toolbox"
-      tabIndex={0}
       role="region"
       aria-label="Component toolbox"
     >
@@ -160,12 +183,15 @@ export default function Toolbox() {
             const Icon = BUILDER_ICONS[item.icon] || Box
             const itemColor = item.color || group.color
             return (
-              <div
+              <button
                 key={item.id}
+                type="button"
                 className="toolbox-item"
                 draggable
                 onDragStart={(e) => handleDragStart(e, item, group.category, group.color)}
+                onClick={() => handleAddItem(item, group.category, group.color)}
                 id={`toolbox-${item.id}`}
+                aria-label={`Add ${item.name}`}
               >
                 <div
                   className="toolbox-item-icon"
@@ -174,7 +200,7 @@ export default function Toolbox() {
                   <Icon size={14} />
                 </div>
                 <span>{item.name}</span>
-              </div>
+              </button>
             )
           })}
         </div>
