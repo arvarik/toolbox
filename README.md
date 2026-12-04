@@ -31,15 +31,16 @@ Kit, a box turtle whose shell is a toolbox, is the mascot. Kit learns slowly and
 | Feature | Description |
 |---------|-------------|
 | 📦 **Multi-Kit Library & Sharing** | Organize study workspaces into portable Kits (`<slug>.toolbox-kit.json` skeletons and `<slug>.toolbox-backup.zip` full backups with uploaded sources, cards, notes, and boards) plus an instance-wide Shared Library (`/shared`). |
-| 🧬 **4-Stage Deep Research Kit Compiler** | Build a Kit on any domain (`/new`) via source ingestion (`unpdf` / Markdown / URLs), diagnostic calibration, SearXNG-grounded curriculum DAG synthesis, interactive refinement, and Living Kit sub-DAG expansion. |
-| 📚 **FSRS-6 + FIRe Graph Credit** | Pure-TypeScript 21-weight FSRS-6 scheduler (`desired_retention` targeting, lazy v1 SM-2 migration) paired with **FIRe-Lite** upward fractional credit to prerequisites and downward remediation queues on lapses. |
-| 🎯 **Guided Drills & `⚡ Challenge Node`** | Attempt-gated recall, application, synthesis, and critique drills with progressive hints, errors-first anti-sycophancy grading, and a first-principles `⚡ Challenge Node` diagnostic to fast-track mastered topics. |
-| 🎨 **Dual-Mode Canvas** | Per-Kit `architecture` whiteboard (25+ system components, templates) or Novakian `concept` map (labeled linking phrases), both with structured AI rubric critique. |
-| 🤖 **Capability Router, BYOK & Hybrid RAG** | Route `quick`, `deep`, and `research` tasks across Gemini, OpenAI, Claude, or any OpenAI-compatible endpoint (Ollama, vLLM, LM Studio, OpenRouter), with per-user encrypted BYOK keys and local `sqlite-vec` + `FTS5` Reciprocal Rank Fusion search. |
+| 🧬 **Deep Research Kit Compiler** | Build a Kit on any domain (`/new`) in 3 guided steps via source ingestion (`unpdf` / Markdown / URLs), diagnostic calibration, SearXNG-grounded curriculum DAG synthesis, natural-language refinement, and Living Kit sub-DAG expansion. |
+| 📖 **Interactive Knowledge Guide** | Study structured Markdown guides with 3-ink highlights and margin notes (*Amber*, *Sage*, *Coral*), bookmark dogears, automatic reading resume, a **Sources** drawer with RAG deep links, and **Archived Notes** refiling. |
+| 📚 **FSRS-6 + FIRe Graph Credit** | Pure Anki FSRS-6 review workflow (`Space` + `1`–`4`, optional type-answer scratchpad, Deck Options, Stats, Duplicate Check, and Why? Interceptor) paired with **FIRe-Lite** upward fractional credit to prerequisites and downward remediation queues. |
+| 🎯 **Guided Drills & Challenge Node** | Recall, application, synthesis, and critique drills with progressive hints, errors-first anti-sycophancy grading, and a first-principles **Challenge Node** diagnostic to fast-track mastered topics. |
+| 🎨 **Dual-Mode Canvas** | Per-Kit `architecture` whiteboard (system components, templates) or Novakian `concept` map (labeled linking phrases), with PNG export and saved AI rubric critique history. |
+| 🤖 **Capability Router, BYOK & Memories** | Route `quick`, `deep`, and `research` tasks across Gemini, OpenAI, Claude, or OpenAI-compatible endpoints (Ollama, vLLM, LM Studio, OpenRouter), with encrypted BYOK keys, `sqlite-vec` + `FTS5` RAG search, and a Chat **Memories** inspector. |
 | 🖼️ **Constructive Diagrams & Math** | Strict-sanitized inline `language-svg` figures, strict-mode Mermaid diagrams, and bundled offline KaTeX math rendering. |
-| 🔐 **Zero-Friction Local or Multi-Tenant Auth** | Runs out of the box with an implicit local owner (`AUTH_REQUIRED=false`), or scales to multi-user auth with `scrypt` passwords, Passkeys (WebAuthn), OIDC SSO, audit logs, and online SQLite backups. |
+| 🔐 **Zero-Friction Local or Multi-Tenant Auth** | Runs out of the box with an implicit local owner (`AUTH_REQUIRED=false`), or scales to multi-user auth with `scrypt` passwords (`≥ 8` chars), Passkeys (including `127.0.0.1` loopback), OIDC SSO, password-reset/magic-link UI flows, audit logs, and online SQLite backups. |
 | 🔌 **Built-In MCP Server** | Stateless Streamable HTTP Model Context Protocol endpoint (`POST /api/mcp`) secured by personal `tbk_` bearer tokens (read-write or read-only) for Claude Desktop, Cursor, and CLI agents. |
-| 🧮 **BotE Calculator & Focus Tools** | Back-of-the-envelope capacity sandbox with AI math audit (enabled per Kit capability), voice-capable Feynman evaluator, cross-Kit `/review` queue, and Pomodoro focus timer. |
+| 🧮 **BotE Calculator & Focus Tools** | Back-of-the-envelope capacity sandbox with AI math audit (enabled per Kit capability), persistent Feynman evaluator, cross-Kit `/review` queue, and Pomodoro focus timer. |
 
 ---
 
@@ -95,7 +96,7 @@ npm ci
 npm run dev   # Vite (:5173) + Express (:3100, native TypeScript)
 ```
 
-To run from source without Docker, use `npm ci && npm run build && npm start`. See the [deployment guide](docs/deployment.md#run-without-docker).
+To run from source without Docker, use `npm ci && npm run build && npm run check:bundle && npm start`. See the [deployment guide](docs/deployment.md#run-without-docker).
 
 ---
 

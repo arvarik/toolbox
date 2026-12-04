@@ -76,8 +76,10 @@ Legacy v1 cards (`stability == null` or `difficulty == null`) are migrated lazil
 
 ### Metacognitive Confidence & Hypercorrection
 
-- **Guessed Pass Cap**: Submitting `confidence: "low"` (the web app's **Low** option and the MCP tool) or `"guessed"` on a passing rating (`quality > 3`, i.e., Good or Easy) caps the effective grade to **Hard (`G = 2`)** so lucky guesses do not inflate stability.
-- **High-Confidence Lapse (Hypercorrection)**: Failing (`G = 1`) while declaring `confidence: "high"` halves the initial learning/relearning step (`Math.max(1, steps[0] / 2)` minutes) to force immediate error correction.
+> The web client follows a pure Anki flow (`Again`/`Hard`/`Good`/`Easy` without a pre-reveal confidence prompt, sending `confidence: "medium"`). The `confidence` parameter remains supported on the review REST endpoint and MCP `review_card` tool.
+
+- **Guessed Pass Cap**: Submitting `confidence: "low"` or `"guessed"` on a passing rating (`quality > 3`, i.e., Good or Easy) caps the effective grade to **Hard (`G = 2`)** so lucky guesses do not inflate stability.
+- **High-Confidence Lapse (Hypercorrection)**: Failing (`G = 1`) while declaring `confidence: "high"` shortens the initial step on **New** cards (`state === 0`, against `stepsMins[0]`) and **Review** lapses (`state === 2`, against `lapseStepsMins[0]`) via `highConfidenceAgainMins(stepMins)` (`Math.round(stepMins / 2)` for `stepMins >= 2`, `1` for `1 <= stepMins < 2`, `stepMins / 2` for `< 1`). Cards already in Learning (`state === 1`) or Relearning (`state === 3`) reset to step `0` (`stepsMins[0]` or `lapseStepsMins[0]`).
 
 ---
 
@@ -113,17 +115,17 @@ When a learner fails a flashcard (`quality < 3`), `planRemediation` inspects car
 - Short stability/interval (`interval < 4` days), or
 - Currently overdue (`next_review <= now`).
 
-Queued cards are inserted into `remediation_queue` (`ownerId`, `kit_id`, `card_id`, `source_card_id`, `node_id`, `node_name`, `reason`) and surfaced at the front of the learner's due review queue. The entry resolves on the card's next review, whatever the grade.
+Queued cards are inserted into `remediation_queue` (`ownerId`, `kit_id`, `card_id`, `source_card_id`, `node_id`, `node_name`, `reason`) and surfaced at the front of the learner's due review queue. The entry resolves on a passing review (`quality >= 3`) and remains open if rated `Again` (`quality < 3`).
 
 ---
 
 ## 5. Attempt-Gated Drills & Anti-Sycophancy (`server/srs/antiSycophancy.ts`)
 
 ### Progressive Hints & Attempt Gate
-Drills (difficulty `1`–`3`) require a substantive learner submission before feedback unlocks. The web app also keeps the worked solution hidden until then:
+Drills (difficulty `1`–`3`) gate **Hint 1** until the learner enters a substantive draft (`≥ 30` non-whitespace characters) or waits `20s`. Opening **Worked Solution (Marks Assisted)** is allowed at any time (for example, to skip ahead), and marks the next submission assisted:
 - **Hint 1** (conceptual nudge): no score cap.
 - **Hint 2** (structural scaffold): caps `score <= 0.80`.
-- **Hint 3** (near-complete walkthrough) or **Reveal Worked Solution**: marks the attempt `assisted = true` and `masteryEligible = false` (suppresses upward FIRe credit).
+- **Hint 3** (near-complete walkthrough) or **Worked Solution (Marks Assisted)**: marks the attempt `assisted = true` and `masteryEligible = false` (suppresses upward FIRe credit).
 
 ### Errors-First Grading Guardrails
 To prevent LLM praise inflation:

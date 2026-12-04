@@ -82,6 +82,7 @@ export class ToolboxInstance {
         AI_EMBEDDINGS_MODEL: "",
         CORS_ORIGIN: "",
         DISABLE_BACKGROUND_JOBS: "true",
+        TRANSFORMERS_OFFLINE: "1",
         TRANSFORMERS_CACHE: path.join(dataDir, ".cache"),
         PUBLIC_URL: baseURL,
         ...options.env,

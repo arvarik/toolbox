@@ -65,7 +65,7 @@ Complete reference for Toolbox v2's HTTP REST API (`/api/*`) and Stateless Strea
 | `GET` | `/api/auth/identities` | Session | List linked external OIDC identities. |
 | `DELETE` | `/api/auth/identities/:id` | Session | Unlink an external OIDC identity. |
 
-> **Email links**: Invitation emails link to `/join`, which the web app opens. Password-reset (`/reset-password`), sign-in (`/signin-link`), and email-change (`/confirm-email`) emails link to pages that the web app does not have yet. Complete those flows with the `*/complete` endpoints above.
+> **Email links**: Invitation (`/join`), password-reset (`/reset-password`), sign-in (`/signin-link`), and email-change (`/confirm-email`) emails all link to routes handled directly by the web app. Programmatic callers can still complete those flows with the `*/complete` endpoints above.
 
 ---
 
@@ -80,7 +80,7 @@ Requires `role === "admin"` and a session cookie (or the implicit local owner wh
 | `GET` | `/api/admin/users/:id` | Inspect user details. |
 | `PATCH` | `/api/admin/users/:id` | Update user role or profile fields. |
 | `POST` | `/api/admin/users/:id/reset-password` | Set temporary password (`mustChangePassword = 1`). |
-| `POST` | `/api/admin/users/:id/reset-link` | Generate one-time password-reset URL (`/reset-password?token=…`, see **Email links** in section 2). |
+| `POST` | `/api/admin/users/:id/reset-link` | Generate one-time password-reset URL (`/reset-password?token=…`). |
 | `POST` | `/api/admin/users/:id/disable` | Disable user login & revoke active sessions. |
 | `POST` | `/api/admin/users/:id/enable` | Re-enable disabled user. |
 | `DELETE` | `/api/admin/users/:id` | Delete user and cascade-remove owned tenant rows. The body must be `{ "decision": "purge" }`, or the server returns `409`. |
@@ -118,7 +118,12 @@ Requires `role === "admin"` and a session cookie (or the implicit local owner wh
 | `DELETE` | `/api/kits/:id/archived-notes` | Permanently delete archived notes. |
 | `POST` | `/api/kits/:id/publish` | Publish or push a new version of this Kit to the instance Shared Library. |
 | `POST` | `/api/kits/:id/sync` | With no body, pull upstream skeleton updates from `shared_kits` while preserving personal SRS & notes (alias `POST /:id/sync-upstream`). With `{ skeleton }`, apply a local skeleton update and soft-archive orphaned `guide_content`. |
+| `GET` | `/api/kits/:id/sources` | List uploaded sources and ingestion metadata attached to the Kit. |
+| `GET` | `/api/kits/:id/sources/:sourceId` | Inspect extracted chunks and metadata for one source. |
 | `GET` | `/api/kits/:id/sources/:sourceId/file` | Download an uploaded source document attached to the Kit. |
+| `DELETE` | `/api/kits/:id/sources/:sourceId` | Delete a Kit source document and its chunks/vectors. |
+| `GET` | `/api/kits/:id/memories` | List episodic learning memories extracted for the active Kit. |
+| `DELETE` | `/api/kits/:id/memories/:memoryId` | Delete an episodic learning memory from the Kit. |
 
 Kit skeletons are capped at 64 pillars, 256 topics per pillar, 2,000 graph nodes, 10,000 edges, 32 tracks, 32 targets per track, and 64 keywords per node. Toolbox rejects an import over these caps. Multipart uploads accept at most 8 text fields, and an upload over a size or field limit returns `413`.
 
@@ -183,22 +188,22 @@ Endpoint base URLs are capped at 2,048 characters. Toolbox checks the target add
 
 ## 8. Pedagogy: Drills, Challenge Node, Feynman & FSRS-6 Decks
 
-### Guided Drills & `⚡ Challenge Node` (`/api/drills`)
+### Guided Drills & Challenge Node (`/api/drills`)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/api/drills?nodeId=<id>` | List generated drills and attempt summaries for the active Kit (optionally filtered by `nodeId`). |
 | `POST` | `/api/drills/generate` | Generate an attempt-gated drill (`{ nodeId, difficulty?: 1 \| 2 \| 3, model? }`) with rubric items, 3 progressive hints, and a worked solution. |
-| `GET` | `/api/drills/:id` | Fetch the drill (prompt, hints, rubric, `workedSolution`) and past attempts. The web app hides the worked solution until the first attempt. |
+| `GET` | `/api/drills/:id` | Fetch the drill (prompt, hints, rubric, `workedSolution`) and past attempts. The web app gates Hint 1 until a `≥ 30`-character draft or `20s` elapsed, and opening **Worked Solution (Marks Assisted)** marks the attempt assisted. |
 | `POST` | `/api/drills/:id/submit` | Grade learner `{ submission, hintsUsed?, viewedWorkedSolution?, model? }` with errors-first anti-sycophancy guardrails. Unassisted passes (`score >= 0.8`) propagate FIRe upward credit; failures (`score < 0.6`) queue downward prerequisite remediation. |
-| `GET` | `/api/drills/challenge/:nodeId` | Fetch or generate a difficulty-3 `⚡ Challenge Node` diagnostic + Feynman first-principles prompt. |
+| `GET` | `/api/drills/challenge/:nodeId` | Fetch or generate a difficulty-3 Challenge Node diagnostic + Feynman first-principles prompt. |
 | `POST` | `/api/drills/challenge/:nodeId` | Submit `{ drillId, drillSubmission, feynmanExplanation, model? }`. Unassisted `score >= 0.85` with zero errors commits the explanation into `guide_content`, graduates node flashcards (`S = 21`, `interval = 21d`), and propagates FIRe upward credit. |
 
 ### Feynman Evaluator (`/api/feynman`)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `POST` | `/api/feynman/evaluate` | Structured anti-sycophancy evaluation of a learner's plain-language concept explanation (`{ explanation, nodeId?, pillarId?, topicId?, conceptName?, model? }`), returning extracted claims, errors, jargon flags, Socratic follow-up, and score. |
+| `POST` | `/api/feynman/evaluate` | Structured anti-sycophancy evaluation of a learner's plain-language concept explanation (`{ explanation, nodeId?, pillarId?, topicId?, conceptName?, model? }`), persisted to `feynman_attempts`, returning extracted claims, errors, jargon flags, Socratic follow-up, and score. |
 
 ### Flashcard Decks & FSRS-6 Reviews (`/api/decks`)
 
@@ -213,7 +218,7 @@ Endpoint base URLs are capped at 2,048 characters. Toolbox checks the target add
 | `GET` | `/api/decks/:deckId/cards/due` | Due cards for a single deck (remediation cards prioritized). |
 | `POST` | `/api/decks/:deckId/cards/check-duplicates` | Lexical duplicate check (`{ cards: [{ front, back }] }`, trigram similarity above `0.55`) before adding cards. |
 | `PUT` / `DELETE` | `/api/decks/:deckId/cards/:cardId` | Edit card content/links or delete card. |
-| `PUT` / `POST` | `/api/decks/:deckId/cards/:cardId/review` | Submit FSRS-6 review `{ quality: 0..5, confidence? }` (alias `/api/decks/cards/:cardId/review`). `confidence: "guessed"` caps a passing grade at Hard, and `"high"` shortens relearning after a miss. Returns updated DSR card fields (`stability`, `difficulty`, `repetitions`, `lapses`, `interval`, `next_review`), `srs_previews`, a downward `remediation` summary, and `implicit_credit_count`. |
+| `PUT` / `POST` | `/api/decks/:deckId/cards/:cardId/review` | Submit FSRS-6 review `{ quality: 0..5, confidence? }` (alias `/api/decks/cards/:cardId/review`). `confidence: "low"` or `"guessed"` caps a passing grade at Hard, and `"high"` shortens the initial step on New (`stepsMins[0]`) and Review lapse (`lapseStepsMins[0]`) misses. Returns updated DSR card fields (`stability`, `difficulty`, `repetitions`, `lapses`, `interval`, `next_review`), `srs_previews`, a downward `remediation` summary, and `implicit_credit_count`. |
 
 ---
 
@@ -221,9 +226,13 @@ Endpoint base URLs are capped at 2,048 characters. Toolbox checks the target add
 
 - **Dual-Mode Canvas (`/api/boards`)**:
   - `GET /`, `GET /:id`, `POST /`, `PUT /:id`, `PATCH /reorder`, `PATCH /:id/rename`, `DELETE /:id`
-  - `POST /api/boards/:id/critique`: Structured AI rubric critique tailored to board mode — **Architecture mode** checks single points of failure, bottlenecks, data flow consistency, and trade-offs; **Novakian Concept mode** checks proposition accuracy (`[Concept A] —linking phrase→ [Concept B]`), missing linking phrases, hierarchy, and cross-links.
+  - `POST /api/boards/:id/critique`: Structured AI rubric critique tailored to board mode (saved to `board_critiques`) — **Architecture mode** checks single points of failure, bottlenecks, data flow consistency, and trade-offs; **Novakian Concept mode** checks proposition accuracy (`[Concept A] —linking phrase→ [Concept B]`), missing linking phrases, hierarchy, and cross-links.
+  - `GET /api/boards/:id/critiques`: Retrieve persisted AI critique history for a board.
 - **Knowledge Guide (`/api/guide-content`)**:
   - `GET /progress`, `GET /export` (Markdown bundle), `GET /:pillarId/:topicId`, `GET|PUT|DELETE /:pillarId/:topicId/:sectionId` (automatically re-indexes `rag_chunks`).
+  - `GET /dogears`, `POST /dogears/toggle`: List or toggle per-section bookmark dogears.
+  - `GET /highlights`, `POST /highlights`, `PATCH /highlights/:id`, `DELETE /highlights/:id`: List, create, update ink/margin notes, and delete 3-ink (`amber`, `sage`, `coral`) text highlights.
+  - `GET /resume`, `PUT /resume`: Read or persist the active reading position (`pillarId`, `topicId`, `sectionId`) and `kits.last_guide_ref`.
 - **AI Tutor Chat (`/api/chat`)**:
   - `POST /stream` (SSE token + citation events, optional `webResearch: true` via SearXNG + Hybrid RAG grounding), `POST /` (non-streaming), `GET /starters`
   - `POST /commit` & `POST /commit/save` (extract & commit chat insights into Guide blueprint sections)

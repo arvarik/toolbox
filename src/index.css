@@ -3249,7 +3249,8 @@ textarea.input {
 
 .learning-hub-layout {
   display: grid;
-  grid-template-columns: 260px 1fr;
+  grid-template-columns: 260px minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
 }
@@ -3263,6 +3264,7 @@ textarea.input {
 .learning-hub-main {
   display: flex;
   flex-direction: column;
+  min-height: 0;
   overflow: hidden;
   border-left: 1px solid var(--color-border);
 }

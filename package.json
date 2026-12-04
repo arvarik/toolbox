@@ -48,6 +48,7 @@
     "test:load": "node scripts/load-test.ts",
     "audit:contrast": "node scripts/contrast-audit.mjs",
     "brand": "node scripts/brand/build.ts",
+    "screenshots": "node scripts/capture-screenshots.ts",
     "preview": "vite preview"
   },
   "dependencies": {

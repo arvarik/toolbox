@@ -503,6 +503,53 @@ function buildStructuredPayload(
     };
   }
 
+  // 8a. BotE Calculator Audit (`verdict` + `findings` + `omittedFactors`)
+  if (props.has("verdict") && props.has("findings") && props.has("omittedFactors")) {
+    return {
+      verdict: "sound",
+      summary:
+        "Peak write QPS and hot-set RAM sizing hold together with headroom. Account for replication factor and B-tree index amplification on SSD sizing.",
+      findings: [
+        {
+          severity: "warning",
+          area: "Storage",
+          finding: "Raw payload sizing omits primary/secondary index overhead and WAL headroom.",
+          suggestion: "Multiply active row bytes by 1.35x and reserve 30% headroom for compaction.",
+        },
+        {
+          severity: "info",
+          area: "Cache",
+          finding: "20% working set in Redis absorbs most hot-key read bursts cleanly.",
+          suggestion: "Add single-flight request coalescing for cold misses under spike traffic.",
+        },
+      ],
+      omittedFactors: ["3x multi-AZ replication factor", "Index and WAL write amplification"],
+    };
+  }
+
+  // 8b. Flashcard Why? Interceptor (`extractedClaims` + `factualOrLogicalErrors` + `feedback` + `pass`)
+  if (
+    props.has("extractedClaims") &&
+    props.has("factualOrLogicalErrors") &&
+    props.has("feedback") &&
+    props.has("pass")
+  ) {
+    const wantsFail = /\bwrong\b|\bguess\b|\bidk\b/i.test(userPrompt);
+    return wantsFail
+      ? {
+          extractedClaims: ["Stated a surface label without explaining the causal mechanism"],
+          factualOrLogicalErrors: ["Missing explanation of how the core invariant holds under load or faults"],
+          feedback: "Revisit the underlying mechanism rather than naming the pattern alone.",
+          pass: false,
+        }
+      : {
+          extractedClaims: ["Derived the mechanism clearly from first principles and tradeoffs"],
+          factualOrLogicalErrors: [],
+          feedback: "Solid causal explanation connecting the mechanism to its system invariant.",
+          pass: true,
+        };
+  }
+
   // 8. EvaluationResultLlmSchema (anti-sycophancy rubric evaluator: Drills, Feynman, Board Critique)
   if (props.has("extractedClaims") && props.has("factualOrLogicalErrors") && props.has("rubricChecks")) {
     return {

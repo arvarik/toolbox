@@ -12,50 +12,98 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
 // About 10% above the 2026-11-09 build: 153.5, 23.6, and 449.8 KiB gzip.
-const BUDGET_KIB = {
+export const BUDGET_KIB = {
   "Initial JS": 170,
   "Initial CSS": 26,
   "Largest lazy JS chunk": 495,
-};
+} as const;
 
-const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "dist");
-const indexHtml = path.join(dist, "index.html");
-if (!fs.existsSync(indexHtml)) {
-  console.error(`${indexHtml} is missing. Run \`npm run build\` before \`npm run check:bundle\`.`);
-  process.exit(1);
+export type BundleMetricLabel = keyof typeof BUDGET_KIB;
+
+export interface BundleBudgetRow {
+  label: BundleMetricLabel;
+  kib: number;
+  budget: number;
+  files: string;
+  over: boolean;
 }
 
-const gzipKib = (rel: string) => zlib.gzipSync(fs.readFileSync(path.join(dist, rel))).byteLength / 1024;
-const initial = [
-  ...fs.readFileSync(indexHtml, "utf8").matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)="\/(assets\/[^"?#]+\.(?:js|css))"/g),
-].map((m) => m[1]);
-const js = initial.filter((f) => f.endsWith(".js"));
-const css = initial.filter((f) => f.endsWith(".css"));
-if (js.length === 0) {
-  console.error(`No /assets/*.js entry script found in ${indexHtml}.`);
-  process.exit(1);
-}
-const sum = (files: string[]) => files.reduce((kib, f) => kib + gzipKib(f), 0);
-const largestLazy = fs
-  .readdirSync(path.join(dist, "assets"))
-  .map((f) => `assets/${f}`)
-  .filter((f) => f.endsWith(".js") && !initial.includes(f))
-  .map((f) => ({ f, kib: gzipKib(f) }))
-  .reduce((max, chunk) => (chunk.kib > max.kib ? chunk : max), { f: "-", kib: 0 });
+/** Measures Initial JS, Initial CSS, and largest lazy JS chunk inside `distDir`. */
+export function measureBundleBudgets(distDir: string): {
+  rows: BundleBudgetRow[];
+  overCount: number;
+} {
+  const indexHtml = path.join(distDir, "index.html");
+  if (!fs.existsSync(indexHtml)) {
+    throw new Error(
+      `${indexHtml} is missing. Run \`npm run build\` before \`npm run check:bundle\`.`,
+    );
+  }
 
-const rows: Array<[keyof typeof BUDGET_KIB, number, string]> = [
-  ["Initial JS", sum(js), js.join(", ")],
-  ["Initial CSS", sum(css), css.join(", ")],
-  ["Largest lazy JS chunk", largestLazy.kib, largestLazy.f],
-];
+  const gzipKib = (rel: string) =>
+    zlib.gzipSync(fs.readFileSync(path.join(distDir, rel))).byteLength / 1024;
+  const initial = [
+    ...fs
+      .readFileSync(indexHtml, "utf8")
+      .matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)="\/(assets\/[^"?#]+\.(?:js|css))"/g),
+  ].map((m) => m[1]);
+  const js = initial.filter((f) => f.endsWith(".js"));
+  const css = initial.filter((f) => f.endsWith(".css"));
+  if (js.length === 0) {
+    throw new Error(`No /assets/*.js entry script found in ${indexHtml}.`);
+  }
 
-let over = 0;
-for (const [label, kib, files] of rows) {
-  const budget = BUDGET_KIB[label];
-  if (kib > budget) over++;
-  console.log(`${kib > budget ? "OVER" : "ok  "} ${label}: ${kib.toFixed(1)} KiB gzip (budget ${budget} KiB) ${files}`);
+  const sum = (files: string[]) => files.reduce((kib, f) => kib + gzipKib(f), 0);
+  const assetsDir = path.join(distDir, "assets");
+  const largestLazy = (fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [])
+    .map((f) => `assets/${f}`)
+    .filter((f) => f.endsWith(".js") && !initial.includes(f))
+    .map((f) => ({ f, kib: gzipKib(f) }))
+    .reduce((max, chunk) => (chunk.kib > max.kib ? chunk : max), { f: "-", kib: 0 });
+
+  const metrics: Array<[BundleMetricLabel, number, string]> = [
+    ["Initial JS", sum(js), js.join(", ")],
+    ["Initial CSS", sum(css), css.join(", ")],
+    ["Largest lazy JS chunk", largestLazy.kib, largestLazy.f],
+  ];
+
+  const rows: BundleBudgetRow[] = metrics.map(([label, kib, files]) => {
+    const budget = BUDGET_KIB[label];
+    return { label, kib, budget, files, over: kib > budget };
+  });
+  return {
+    rows,
+    overCount: rows.filter((row) => row.over).length,
+  };
 }
-if (over) {
-  console.error(`\n${over} bundle budget(s) exceeded. Split or trim the growth, or raise the budget on purpose.`);
-  process.exit(1);
+
+function main(): void {
+  const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "dist");
+  let rows: BundleBudgetRow[];
+  let overCount: number;
+  try {
+    ({ rows, overCount } = measureBundleBudgets(dist));
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
+
+  for (const { label, kib, budget, files, over } of rows) {
+    console.log(
+      `${over ? "OVER" : "ok  "} ${label}: ${kib.toFixed(1)} KiB gzip (budget ${budget} KiB) ${files}`,
+    );
+  }
+  if (overCount > 0) {
+    console.error(
+      `\n${overCount} bundle budget(s) exceeded. Split or trim the growth, or raise the budget on purpose.`,
+    );
+    process.exit(1);
+  }
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url.endsWith(path.basename(process.argv[1]))
+) {
+  main();
 }
