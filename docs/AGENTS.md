@@ -38,7 +38,7 @@
 2. **Single `server/appConfig.ts` for Brand Constants**:
    - Keep app-specific identifiers (`APP_SLUG`, `SESSION_COOKIE`, `TOKEN_PREFIX = "tbk_"`, `SECRET_KEY_ENV = "TOOLBOX_SECRET_KEY"`, `DEFAULT_PORT = 3100`) centralized in `server/appConfig.ts`.
 3. **Branded `Scope` + `tenant-lint` on Every Owned Table**:
-   - Every HTTP route touching user-owned tables (`kits`, `guide_content`, `chat_starters`, `decks`, `flashcards`, `remediation_queue`, `drills`, `drill_attempts`, `boards`, `chat_sessions`, `kit_sources`, `kit_source_chunks`, `episodic_memory`, `study_sessions`, `user_learning_profile`, `user_ai_settings`, `rag_chunks`) MUST extract `const scope = scopeOf(req)` and filter SQL with `ownerId = ?` (`scope.ownerId`).
+   - Every HTTP route touching user-owned tables (`kits`, `guide_content`, `guide_dogears`, `guide_highlights`, `chat_starters`, `decks`, `flashcards`, `remediation_queue`, `drills`, `drill_attempts`, `feynman_attempts`, `boards`, `board_critiques`, `chat_sessions`, `kit_sources`, `kit_source_chunks`, `episodic_memory`, `study_sessions`, `user_learning_profile`, `user_ai_settings`, `rag_chunks`) MUST extract `const scope = scopeOf(req)` and filter SQL with `ownerId = ?` (`scope.ownerId`).
    - `npm run lint:tenant` statically checks every SQL string in `server/**/*.ts` that names an owned table (DDL excluded). Only add `// tenant-lint: allow <reason>` on genuine instance-wide admin/migration queries with a clear explanation.
 4. **Encrypted Credentials at Rest (`secretBox`)**:
    - Never store plaintext API keys, OIDC secrets, or SMTP passwords in SQLite. Seal with `sealCredential()` / `secretBox.seal()` (`AES-256-GCM` keyed by `TOOLBOX_SECRET_KEY` or `<DATA_DIR>/secret.key`).
@@ -98,6 +98,9 @@ npm test                           # Vitest unit + supertest integration suite
 npm run test:coverage              # Vitest with v8 coverage
 npm run test:e2e                   # Playwright end-to-end suite
 npm run build                      # Production Vite frontend bundle
+npm run check:bundle               # Enforce Initial JS/CSS and lazy-chunk gzip budgets
+npm run test:load                  # Production load and soak test (requires build)
+npm run brand                      # Regenerate docs/brand/* and public/* brand assets
 npm run reset-password -- <user>   # CLI temporary password reset for locked-out operators
 ```
 

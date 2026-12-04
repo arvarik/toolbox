@@ -122,12 +122,12 @@ SQLite runs with `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = O
   - `config`, `model_catalog`, `custom_endpoints` (instance AI configuration & live model discovery cache)
   - `shared_kits`, `shared_kit_versions` (published Kits visible to authenticated instance users)
 - **Tenant-Owned Tables (`ownerId`-scoped, enforced by `tenant-lint`)**:
-  - `kits` (`slug`, `name`, `skeleton_json` including capabilities, `forked_from_shared_id`, `forked_version`)
-  - `guide_content` (committed blueprint notes; notes whose section leaves the skeleton stay in the table and show as Archived Notes)
+  - `kits` (`slug`, `name`, `skeleton_json` including capabilities, `forked_from_shared_id`, `forked_version`, `last_guide_ref`)
+  - `guide_content` (committed blueprint notes; notes whose section leaves the skeleton stay in the table and show as Archived Notes), `guide_dogears` (per-section bookmarks), `guide_highlights` (3-ink text highlights and margin notes)
   - `chat_sessions`, `chat_starters`
   - `decks`, `flashcards` (FSRS-6 `stability`, `difficulty`, `repetitions`, `lapses`, `state`, `learning_step`, legacy `ease_factor`/`interval`, `node_id` DAG link), `remediation_queue`
-  - `drills`, `drill_attempts` (rubric, progressive hints, attempt history, anti-sycophancy scores)
-  - `boards` (persisted `{ nodes, edges }`; the canvas mode comes from the Kit's `capabilities.canvas`)
+  - `drills`, `drill_attempts` (rubric, progressive hints, attempt history, anti-sycophancy scores), `feynman_attempts` (persisted first-principles evaluations)
+  - `boards`, `board_critiques` (persisted `{ nodes, edges }` diagrams and AI critique history; the canvas mode comes from the Kit's `capabilities.canvas`)
   - `kit_sources`, `kit_source_chunks` (uploaded PDFs/Markdown/text/URLs for compiler & RAG)
   - `user_learning_profile`, `episodic_memory`, `study_sessions`, `user_ai_settings` (encrypted BYOK keys & tier overrides)
   - `rag_chunks` + virtual tables `rag_chunks_fts` (`FTS5` `porter unicode61` with `ownerTok`, `kitTok`, `kindTok`) and `rag_chunks_vec` (`sqlite-vec` `vec0` with `ownerId TEXT PARTITION KEY` and `FLOAT[dim] distance_metric=cosine`)

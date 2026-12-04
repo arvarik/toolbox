@@ -34,15 +34,15 @@ export type Colors = { ink: string; eye: string };
 
 /** Literals, because a favicon cannot read a CSS token. docs/brand/README.md maps each to its token. */
 export const COLORS = {
-  light: { ink: "#4338ca", eye: "#d97706" },
-  dark: { ink: "#93a0ff", eye: "#fbbf24" },
+  light: { ink: "#1e1c19", eye: "#944905" },
+  dark: { ink: "#ebe7e0", eye: "#f0a429" },
   black: { ink: "#000000", eye: "#000000" },
   white: { ink: "#ffffff", eye: "#ffffff" },
 } as const satisfies Record<string, Colors>;
 
-export const GROUND = { light: "#f8f6f2", dark: "#09090b" } as const;
+export const GROUND = { light: "#f5f2ea", dark: "#191816" } as const;
 
-export const TILE = { from: "#4338ca", to: "#6366f1", ink: "#ffffff", eye: "#fbbf24" } as const;
+export const TILE = { from: "#292723", to: "#191816", ink: "#ebe7e0", eye: "#f0a429" } as const;
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
@@ -73,14 +73,15 @@ export function markSvg(colors: Colors, note: string): string {
   return `${open(note)}\n${kit("large", colors, MASTERS.large.scale)}\n</svg>\n`;
 }
 
-/** Kit in white on the indigo tile, the master of every icon. Corners are 22 percent of the side. */
-export function tileSvg(master: Master): string {
+/** Kit in warm parchment with an amber eye on the warm charcoal tile, the master of every icon. */
+export function tileSvg(master: Master, options?: { square?: boolean }): string {
+  const rx = options?.square ? "0" : "22";
   return [
     open(`The ${master} master on the tile.`),
     '  <defs><linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">',
     `    <stop offset="0" stop-color="${TILE.from}" /><stop offset="1" stop-color="${TILE.to}" />`,
     "  </linearGradient></defs>",
-    '  <rect width="100" height="100" rx="22" fill="url(#tile)" />',
+    `  <rect width="100" height="100" rx="${rx}" fill="url(#tile)" />`,
     kit(master, TILE, MASTERS[master].scale),
     "</svg>",
     "",

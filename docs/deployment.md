@@ -188,9 +188,10 @@ A source install reads these from `.env` (see [`.env.example`](../.env.example))
 | `TRANSFORMERS_OFFLINE` | — | Set `1` to forbid runtime HuggingFace network fetches |
 | `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | — | Optional OIDC SSO credentials (`OIDC_NAME`, `OIDC_MATCH_BY_EMAIL`) |
 | `OIDC_ALLOW_PRIVATE` | `false` | Set `true` to allow OIDC discovery and token/userinfo fetches to private or loopback network addresses (for example a self-hosted LAN Authentik or Keycloak IdP); blocked by default to prevent SSRF |
-| `SMTP_URL` / `MAIL_FROM` / `MAIL_REPLY_TO` | — | Optional SMTP transport for invitations. Password-reset, sign-in, and email-change emails link to pages the web app does not have yet |
+| `SMTP_URL` / `MAIL_FROM` / `MAIL_REPLY_TO` | — | Optional SMTP transport for invitations, password resets (`/reset-password`), sign-in links (`/signin-link`), and email confirmation (`/confirm-email`) |
 | `BACKUP_KEEP` | `7` | Number of SQLite backups to keep (`1`–`50`); older ones are deleted after each new backup |
 | `BACKUP_INTERVAL_HOURS` | `24` | Hours between automatic SQLite backups (`0`–`168`, `0` turns them off). When unset, the admin setting applies. See [section 7](#7-data-persistence-backups--upgrading) |
+| `DISABLE_BACKGROUND_JOBS` | `false` | Set `true` / `1` to disable automatic background workers (for example in read-only or deterministic E2E/load-test runs) |
 
 ---
 

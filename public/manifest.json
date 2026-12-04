@@ -1,11 +1,11 @@
 {
-  "name": "Toolbox — System Design Interview Prep",
+  "name": "Toolbox — Tools for Thought",
   "short_name": "Toolbox",
-  "description": "Self-hosted AI study hub for system design interviews. Flashcards, architecture whiteboard, and AI-powered learning.",
+  "description": "Self-hosted, multi-user AI study platform for portable learning Kits, FSRS-6 spaced repetition, and prerequisite knowledge graphs.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#111118",
-  "theme_color": "#111118",
+  "background_color": "#191816",
+  "theme_color": "#191816",
   "orientation": "any",
   "icons": [
     {
@@ -52,7 +52,7 @@
       "src": "/og-image.png",
       "sizes": "1200x630",
       "type": "image/png",
-      "label": "Toolbox — System Design Interview Prep"
+      "label": "Toolbox — Tools for Thought"
     }
   ]
 }

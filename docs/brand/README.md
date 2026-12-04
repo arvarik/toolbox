@@ -5,7 +5,7 @@ of the logo, and the app icon. One script draws every file here from one
 drawing.
 
 ```bash
-npm run brand   # writes docs/brand/, then commit what it writes
+npm run brand   # writes docs/brand/ and public/ icons + og-image.png
 ```
 
 Never edit a generated file by hand. Change the drawing, the masters, or the
@@ -74,30 +74,33 @@ the master, not the file's pixels: a 512 px launcher icon shows at about
 
 ## Color
 
-| Color         | Hex       | Token                                  | Use                                       |
-| ------------- | --------- | -------------------------------------- | ----------------------------------------- |
-| Primary       | `#4338ca` | `--color-primary`, light               | Kit on a light ground, the tile's start   |
-| Primary, dark | `#93a0ff` | `--color-primary`, dark                | Kit on a dark ground                      |
-| Tile end      | `#6366f1` | `--color-accent`, light, in `index.css`| The tile's end                            |
-| Eye           | `#d97706` | none                                   | The eye on a light ground                 |
-| Eye, dark     | `#fbbf24` | `--color-warning`, dark                | The eye on a dark ground and on the tile  |
-| Surface       | `#f8f6f2` | `--color-surface`, light               | A light ground                            |
-| Surface, dark | `#09090b` | `--color-surface`, dark                | A dark ground                             |
+| Color           | Hex       | Token                                    | Use                                          |
+| --------------- | --------- | ---------------------------------------- | -------------------------------------------- |
+| Ink, light      | `#1e1c19` | `--color-on-surface` / `--color-ink`, light | Kit on a light ground                      |
+| Ink, dark       | `#ebe7e0` | `--color-on-surface` / `--color-ink`, dark  | Kit on a dark ground and on the app tile   |
+| Eye, light      | `#944905` | `--color-primary` / `--color-brand`, light  | Kit's eye on a light ground                |
+| Eye, dark       | `#f0a429` | `--color-primary` / `--color-brand`, dark   | Kit's eye on a dark ground and on the tile |
+| Surface, light  | `#f5f2ea` | `--color-surface`, light                    | Warm Paper light ground                    |
+| Surface, dark   | `#191816` | `--color-surface`, dark                     | Warm Charcoal dark ground & tile end       |
+| Tile start      | `#292723` | `--color-surface-elevated`, dark            | Warm Charcoal app tile start               |
 
 `COLORS`, `GROUND`, and `TILE` in `scripts/brand/kit.ts` hold these as
 literals, because a favicon cannot read a CSS token.
 
-| Pair                                | Contrast |
-| ----------------------------------- | -------- |
-| White Kit on the tile's dark corner | 7.90:1   |
-| White Kit on the tile's light corner| 4.47:1   |
-| Kit on the light surface            | 7.32:1   |
-| Kit on GitHub's light page          | 7.90:1   |
-| Dark Kit on the dark surface        | 8.25:1   |
-| Dark Kit on GitHub's dark page      | 7.85:1   |
+| Pair                                    | Contrast |
+| --------------------------------------- | -------- |
+| Tile ink on the tile's lighter corner   | 12.10:1  |
+| Tile ink on the tile's darker corner    | 14.40:1  |
+| Kit on the light surface (`#f5f2ea`)    | 15.20:1  |
+| Kit on GitHub's light page (`#ffffff`)  | 17.00:1  |
+| Dark Kit on the dark surface (`#191816`)| 14.40:1  |
+| Dark Kit on GitHub's dark page (`#0d1117`)| 15.36:1 |
+| Light amber eye on light surface        | 5.84:1   |
+| Dark amber eye on dark surface / tile   | 8.49:1 / 7.13:1 |
 
-WCAG 1.4.11 asks 3:1 for a graphic that a person must make out. The eye is
-decoration, so it can go lower: amber on the light surface is 2.95:1.
+WCAG 1.4.11 asks 3:1 for a graphic that a person must make out; every pairing
+above — including Kit's amber eye on both light paper and dark charcoal —
+clears WCAG AA (`4.5:1`) as well.
 
 ## Versions of the mark
 
@@ -105,8 +108,8 @@ decoration, so it can go lower: amber on the light surface is 2.95:1.
 
 | File                 | Use                                                    |
 | -------------------- | ------------------------------------------------------ |
-| `kit-mark.svg`       | A light ground: the primary with the amber eye         |
-| `kit-mark-dark.svg`  | A dark ground: the dark primary with the dark eye      |
+| `kit-mark.svg`       | A light ground: charcoal ink with the light amber eye  |
+| `kit-mark-dark.svg`  | A dark ground: warm parchment ink with the amber eye   |
 | `kit-mark-black.svg` | One color: print, embossing, a surface with one ink    |
 | `kit-mark-white.svg` | One color, reversed out of a color or a photograph     |
 
@@ -118,8 +121,10 @@ that cannot show an SVG.
 ![The app icon](kit-app-icon-1024.png)
 
 `kit-app-icon.svg` is the master for every launcher, home screen, and store
-icon: the `medium` master in white on the indigo tile. The tile has corners of
-22 percent of its side, the corner of an iOS icon. Kit is drawn at 80 percent
+icon: the `medium` master in warm parchment (`#ebe7e0`) with Kit's amber eye
+(`#f0a429`) on the warm charcoal tile (`#292723` → `#191816`). The tile has
+corners of 22 percent of its side, the corner of an iOS icon (with a full-bleed
+square background for `public/apple-touch-icon.png`). Kit is drawn at 80 percent
 scale about the tile's middle. `kit-app-icon-1024.png` is the same icon for stores
 and press kits.
 
