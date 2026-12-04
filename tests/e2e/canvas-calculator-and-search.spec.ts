@@ -324,6 +324,13 @@ test.describe("Architecture Canvas, BotE Calculator & Global Search", () => {
     const chatPanel = page.getByTestId("chat-panel-container");
     await expect(chatPanel).toBeVisible();
 
+    // Custom AI endpoint marks apiKeyConfigured = true, so opening ChatPanel with
+    // URL Shortener nodes auto-runs an initial architecture review against mockAi.
+    await expect(chatPanel.getByTestId("message-ai")).toHaveCount(1);
+    await expect(chatPanel.getByTestId("chat-loading")).toHaveCount(0);
+    await chatPanel.getByRole("button", { name: "Clear conversation" }).click();
+    await expect(chatPanel.getByTestId("message-ai")).toHaveCount(0);
+
     // 4. Verify single loading bubble before first token and safe external link/image rendering
     let releaseStream!: () => void;
     const streamGate = new Promise<void>((resolve) => {

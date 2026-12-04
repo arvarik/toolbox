@@ -105,7 +105,7 @@ gatedTest.describe("Account Security & Instance Administration", () => {
       // 4. The temporary password only opens the forced password change screen
       await member.locator("#signin-identifier").fill(MEMBER.username);
       await member.locator("#signin-password").fill(temporary);
-      await member.getByRole("button", { name: "Sign In" }).click();
+      await member.getByRole("button", { name: "Sign In", exact: true }).click();
       await expect(member.getByText("Set a permanent password")).toBeVisible();
       expect((await member.request.get("/api/decks")).status()).toBe(403);
       await member.locator("#cur-password").fill(temporary);
@@ -175,10 +175,10 @@ gatedTest.describe("Account Security & Instance Administration", () => {
       await account.getByRole("button", { name: "Sign Out", exact: true }).click();
       await member.locator("#signin-identifier").fill(MEMBER.username);
       await member.locator("#signin-password").fill("Member-Permanent-Pass-2");
-      await member.getByRole("button", { name: "Sign In" }).click();
+      await member.getByRole("button", { name: "Sign In", exact: true }).click();
       await expect(member.getByRole("alert")).toHaveText("Incorrect username or password.");
       await member.locator("#signin-password").fill("Member-Rotated-Pass-3");
-      await member.getByRole("button", { name: "Sign In" }).click();
+      await member.getByRole("button", { name: "Sign In", exact: true }).click();
       await expect(member.locator("#account-security-section")).toBeVisible();
 
       // 7. Admin disables the member: the open session and tokens die, sign-in explains why,
@@ -192,7 +192,7 @@ gatedTest.describe("Account Security & Instance Administration", () => {
       await member.reload();
       await member.locator("#signin-identifier").fill(MEMBER.username);
       await member.locator("#signin-password").fill("Member-Rotated-Pass-3");
-      await member.getByRole("button", { name: "Sign In" }).click();
+      await member.getByRole("button", { name: "Sign In", exact: true }).click();
       await expect(member.getByRole("alert")).toContainText("This account has been disabled");
 
       await admin.getByRole("button", { name: "Enable", exact: true }).click();

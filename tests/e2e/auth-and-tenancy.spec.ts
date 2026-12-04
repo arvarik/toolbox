@@ -306,7 +306,7 @@ gatedTest.describe("Auth Setup Wizard & Multi-Tenant Isolation", () => {
       await page
         .locator("#signin-password")
         .fill("CorrectHorseBatteryStaple1!");
-      await page.getByRole("button", { name: "Sign In" }).click();
+      await page.getByRole("button", { name: "Sign In", exact: true }).click();
 
       // Wait for the sign-in to settle on `/settings` before navigating to `/`
       await expect(
@@ -522,7 +522,7 @@ gatedTest.describe("Auth Setup Wizard & Multi-Tenant Isolation", () => {
         await page
           .locator("#signin-password")
           .fill("ResetHorseBatteryStaple2!");
-        await page.getByRole("button", { name: "Sign In" }).click();
+        await page.getByRole("button", { name: "Sign In", exact: true }).click();
         await expect(
           page.locator("#account-security-section").getByText("Erin Admin"),
         ).toBeVisible();
