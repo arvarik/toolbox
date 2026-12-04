@@ -9,6 +9,7 @@ import { HEALTH_COLORS, HEALTH_LABELS, type HealthBucket } from './graphLayout'
 import type { GraphNodeItem } from './GraphCanvas'
 import type { FlashcardItem } from '../study/FlashcardView'
 import { useActiveKit, useKitRoutePrefix } from '../../stores/useKitStore'
+import useAppStore from '../../stores/appStore'
 
 const STATE_LABELS: Record<number, string> = { 0: 'New', 1: 'Learning', 2: 'Review', 3: 'Relearning' }
 
@@ -57,6 +58,7 @@ export default function NodePanel({
   const [detail, setDetail] = useState<NodeDetailResponse | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [isStarting, setIsStarting] = useState(false)
+  const addToast = useAppStore((s) => s.addToast)
   const { capabilities, kitSlug } = useActiveKit()
   const prefix = useKitRoutePrefix()
   const canvasRoute =
@@ -84,7 +86,17 @@ export default function NodePanel({
       } | null
       if (session?.cards && session.cards.length > 0) {
         onStartSession(session.cards, session.nodeName || detail?.node.name || 'Node Session')
+      } else {
+        addToast({
+          type: 'info',
+          message: 'No due or unlocked flashcards for this concept yet.',
+        })
       }
+    } catch (err) {
+      addToast({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to start concept session.',
+      })
     } finally {
       setIsStarting(false)
     }

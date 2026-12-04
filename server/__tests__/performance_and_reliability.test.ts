@@ -403,7 +403,10 @@ describe("Performance, Concurrency & Graceful Shutdown Suite", () => {
     const twentyFourDaysAgoIso = new Date(
       Date.now() - 32 * 24 * 60 * 60 * 1000,
     ).toISOString();
-    const pastDueIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    // Consistent with last_reviewed (-32d) + scheduled interval (8d) -> due since -24d
+    const pastDueIso = new Date(
+      Date.now() - 24 * 24 * 60 * 60 * 1000,
+    ).toISOString();
 
     let targetKitSlug = "";
     let targetKitId = "";

@@ -268,6 +268,21 @@ function createV2Tables(db: Database.Database): void {
       created_at TEXT DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS feynman_attempts (
+      id TEXT PRIMARY KEY,
+      ownerId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kit_id TEXT NOT NULL REFERENCES kits(id) ON DELETE CASCADE,
+      node_id TEXT DEFAULT NULL,
+      pillar_id TEXT DEFAULT NULL,
+      topic_id TEXT DEFAULT NULL,
+      concept_name TEXT NOT NULL DEFAULT '',
+      explanation TEXT NOT NULL,
+      score REAL DEFAULT NULL,
+      mastery_eligible INTEGER NOT NULL DEFAULT 0,
+      feedback_json TEXT DEFAULT '{}',
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS boards (
       id TEXT PRIMARY KEY,
       ownerId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -389,6 +404,10 @@ function ensureV2Indexes(db: Database.Database): void {
       ON drills(ownerId, kit_id, node_id, difficulty, created_at);
     CREATE INDEX IF NOT EXISTS idx_drill_attempts_owner_drill
       ON drill_attempts(ownerId, drill_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_feynman_attempts_owner_kit
+      ON feynman_attempts(ownerId, kit_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_feynman_attempts_owner_node
+      ON feynman_attempts(ownerId, kit_id, node_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_boards_owner_kit_pos
       ON boards(ownerId, kit_id, position, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_sessions_owner_kit_updated
@@ -551,6 +570,21 @@ function ensureV2ColumnMigrations(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_guide_highlights_owner_kit_topic
       ON guide_highlights(ownerId, kit_id, pillar_id, topic_id);
+
+    CREATE TABLE IF NOT EXISTS feynman_attempts (
+      id TEXT PRIMARY KEY,
+      ownerId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kit_id TEXT NOT NULL REFERENCES kits(id) ON DELETE CASCADE,
+      node_id TEXT DEFAULT NULL,
+      pillar_id TEXT DEFAULT NULL,
+      topic_id TEXT DEFAULT NULL,
+      concept_name TEXT NOT NULL DEFAULT '',
+      explanation TEXT NOT NULL,
+      score REAL DEFAULT NULL,
+      mastery_eligible INTEGER NOT NULL DEFAULT 0,
+      feedback_json TEXT DEFAULT '{}',
+      created_at TEXT DEFAULT (datetime('now'))
+    );
   `);
   ensureV2Indexes(db);
   db.exec(RAG_TABLES_DDL);
@@ -983,6 +1017,7 @@ export function initKitsSchema(db: Database.Database): void {
         db.prepare("DELETE FROM rag_chunks WHERE ownerId = ?").run(ownerId);
         db.prepare("DELETE FROM guide_highlights WHERE ownerId = ?").run(ownerId);
         db.prepare("DELETE FROM guide_dogears WHERE ownerId = ?").run(ownerId);
+        db.prepare("DELETE FROM feynman_attempts WHERE ownerId = ?").run(ownerId);
         db.prepare("DELETE FROM kits WHERE ownerId = ?").run(ownerId);
         db.prepare("DELETE FROM study_sessions WHERE ownerId = ?").run(ownerId);
         db.prepare("DELETE FROM user_learning_profile WHERE ownerId = ?").run(ownerId);

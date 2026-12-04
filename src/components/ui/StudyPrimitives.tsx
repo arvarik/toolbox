@@ -3,7 +3,6 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
@@ -11,6 +10,7 @@ import { Lock, RotateCcw } from 'lucide-react'
 import { Button, HelpHint, Kbd } from './Controls'
 import { DomainGlyph } from './DomainGlyph'
 import { KitLogo } from './KitLogo'
+import { retrievability } from '../../../shared/srs/fsrsCore.ts'
 
 /* ═══════════════════════════════════════════════════════════════════════════
    1. ELASTIC HARDWARE SCRUBBER (MAGNETIC DETENTS + EDGE RUBBER-BANDING)
@@ -251,7 +251,7 @@ export function ForgettingCurve({
   const plotW = w - padL - padR
   const plotH = h - padT - padB
 
-  const rAt = (t: number, s: number) => Math.pow(1 + (19 / 81) * (t / Math.max(0.5, s)), -0.5)
+  const rAt = (t: number, s: number) => retrievability(t, Math.max(0.5, s))
   const xOf = (t: number) => padL + (t / horizonDays) * plotW
   const yOf = (r: number) => padT + (1 - (r - 0.5) / 0.5) * plotH
 
@@ -265,14 +265,23 @@ export function ForgettingCurve({
     return pts.join(' ')
   }
 
-  const onMouseMove = (e: ReactMouseEvent<SVGSVGElement>) => {
+  const updateFromPointer = (clientX: number) => {
     const rect = svgRef.current?.getBoundingClientRect()
     if (!rect || rect.width <= 0) return
-    const relX = ((e.clientX - rect.left) / rect.width) * w
+    const relX = ((clientX - rect.left) / rect.width) * w
     const day = Math.round(
       Math.min(horizonDays, Math.max(0, ((relX - padL) / plotW) * horizonDays)),
     )
     setHoverDay(day)
+  }
+
+  const onPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+    updateFromPointer(e.clientX)
+  }
+
+  const onPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+    updateFromPointer(e.clientX)
   }
 
   const activeDay = hoverDay ?? 14
@@ -284,7 +293,7 @@ export function ForgettingCurve({
   return (
     <div className={className}>
       <div className="mb-1.5 flex items-center justify-between text-[12px] text-[var(--color-ink-muted)] tabular-nums">
-        <span>Hover curve to inspect memory</span>
+        <span>Drag or hover curve to inspect memory</span>
         <span className="font-mono text-[var(--color-ink)]">
           Day {activeDay} · {Math.round(activeR * 100)}%
         </span>
@@ -292,9 +301,10 @@ export function ForgettingCurve({
       <svg
         ref={svgRef}
         viewBox={`0 0 ${w} ${h}`}
-        onMouseMove={onMouseMove}
-        onMouseLeave={() => setHoverDay(null)}
-        className="w-full cursor-crosshair overflow-visible select-none"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerLeave={() => setHoverDay(null)}
+        className="w-full touch-none cursor-crosshair overflow-visible select-none"
       >
         <line
           x1={padL}
@@ -480,6 +490,7 @@ export function AnkiCardStack({
   backTestId = 'anki-card-back',
   typeInputTestId = 'review-type-answer-input',
   revealTestId = 'reveal-answer-btn',
+  hotkeysDisabled = false,
   onRate,
   onReset,
 }: {
@@ -502,6 +513,7 @@ export function AnkiCardStack({
   backTestId?: string
   typeInputTestId?: string
   revealTestId?: string
+  hotkeysDisabled?: boolean
   onRate: (grade: AnkiGrade) => void
   onReset?: () => void
 }) {
@@ -531,7 +543,7 @@ export function AnkiCardStack({
   }, [typeMode, flipped, cardIdentity])
 
   useEffect(() => {
-    if (remainingCount <= 0) return
+    if (remainingCount <= 0 || hotkeysDisabled) return
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const target = e.target
@@ -570,7 +582,7 @@ export function AnkiCardStack({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [cardIdentity, flipped, onRate, remainingCount, submitting])
+  }, [cardIdentity, flipped, hotkeysDisabled, onRate, remainingCount, submitting])
 
   if (remainingCount <= 0) {
     if (emptySlot) return <>{emptySlot}</>

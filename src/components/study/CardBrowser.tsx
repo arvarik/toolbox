@@ -11,8 +11,12 @@ export interface CardBrowserDeck {
 
 export interface CardBrowserProps {
   deck: CardBrowserDeck
+  nodes?: ReadonlyArray<{ id: string; name: string }>
   onBack: () => void
-  onSaveCard: (cardId: string, cardData: { front: string; back: string }) => void
+  onSaveCard: (
+    cardId: string,
+    cardData: { front: string; back: string; node_id?: string | null },
+  ) => void
   onDeleteCard: (cardId: string) => void
   onAddCard: () => void
 }
@@ -23,6 +27,7 @@ const FILTER_OPTIONS: ReadonlyArray<CardStateFilter> = ['all', 'new', 'learning'
 
 export default function CardBrowser({
   deck,
+  nodes = [],
   onBack,
   onSaveCard,
   onDeleteCard,
@@ -33,6 +38,8 @@ export default function CardBrowser({
   const [editingCardId, setEditingCardId] = useState<string | null>(null)
   const [editFront, setEditFront] = useState('')
   const [editBack, setEditBack] = useState('')
+  const [editNodeId, setEditNodeId] = useState<string>('')
+  const nodeNameById = new Map(nodes.map((n) => [n.id, n.name]))
 
   const getCardStateLabel = (state?: number): { label: string; color: string } => {
     switch (state) {
@@ -65,29 +72,29 @@ export default function CardBrowser({
     setEditingCardId(c.id)
     setEditFront(c.front)
     setEditBack(c.back)
+    setEditNodeId(c.node_id || '')
   }
 
   const saveEdit = (cardId: string) => {
     if (!editFront.trim() || !editBack.trim()) return
-    onSaveCard(cardId, { front: editFront.trim(), back: editBack.trim() })
+    onSaveCard(cardId, {
+      front: editFront.trim(),
+      back: editBack.trim(),
+      node_id: editNodeId || null,
+    })
     setEditingCardId(null)
   }
 
   return (
-    <div style={{ padding: 'var(--space-6) var(--space-8)' }} id="card-browser">
+    <div className="p-4 sm:p-6 md:px-8" id="card-browser">
       {/* Header */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: 'var(--space-6)',
-      }}>
-        <button className="btn btn-ghost btn-sm" onClick={onBack}>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <button className="btn btn-ghost btn-sm min-h-[44px]" onClick={onBack}>
           <ArrowLeft size={14} />
           {deck.name}
         </button>
-        <h2 style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>Browse Cards</h2>
-        <button className="btn btn-primary btn-sm" onClick={onAddCard} style={{ gap: 6 }}>
+        <h2 className="font-serif text-lg font-normal text-on-surface">Browse Cards</h2>
+        <button className="btn btn-primary btn-sm min-h-[44px] gap-1.5" onClick={onAddCard}>
           <Plus size={14} /> Add Card
         </button>
       </div>
@@ -139,26 +146,21 @@ export default function CardBrowser({
       </div>
 
       {/* Table */}
-      <div style={{
-        background: 'var(--color-bg-secondary)',
-        borderRadius: 'var(--radius-lg)',
-        border: '1px solid var(--color-border)',
-        overflow: 'hidden',
-      }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 'var(--text-sm)' }}>
+      <div className="bg-surface-container-low rounded-xl border border-outline-variant overflow-x-auto">
+        <table className="w-full border-collapse text-left text-sm min-w-[600px]">
           <thead>
-            <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'var(--color-bg-hover)' }}>
-              <th style={{ padding: 'var(--space-3) var(--space-4)', width: '35%' }}>Front</th>
-              <th style={{ padding: 'var(--space-3) var(--space-4)', width: '35%' }}>Back</th>
-              <th style={{ padding: 'var(--space-3) var(--space-4)', width: '10%' }}>State</th>
-              <th style={{ padding: 'var(--space-3) var(--space-4)', width: '10%' }}>Interval</th>
-              <th style={{ padding: 'var(--space-3) var(--space-4)', width: '10%', textAlign: 'right' }}>Actions</th>
+            <tr className="border-b border-outline-variant bg-surface-container">
+              <th className="py-3 px-4 w-[35%] text-on-surface-variant font-medium">Front</th>
+              <th className="py-3 px-4 w-[35%] text-on-surface-variant font-medium">Back</th>
+              <th className="py-3 px-4 w-[10%] text-on-surface-variant font-medium">State</th>
+              <th className="py-3 px-4 w-[10%] text-on-surface-variant font-medium">Interval</th>
+              <th className="py-3 px-4 w-[10%] text-right text-on-surface-variant font-medium">Actions</th>
             </tr>
           </thead>
           <tbody>
             {filteredCards.length === 0 ? (
               <tr>
-                <td colSpan={5} style={{ padding: 'var(--space-8)', textAlign: 'center', color: 'var(--color-text-tertiary)' }}>
+                <td colSpan={5} className="p-8 text-center text-on-surface-variant">
                   No cards found matching current search/filters.
                 </td>
               </tr>
@@ -166,21 +168,49 @@ export default function CardBrowser({
               filteredCards.map((c) => {
                 const isEditing = editingCardId === c.id
                 const stateInfo = getCardStateLabel(c.state)
+                const nodeLabel = c.node_id ? nodeNameById.get(c.node_id) || c.node_id : null
                 return (
-                  <tr key={c.id} style={{ borderBottom: '1px solid var(--color-border)', verticalAlign: 'top' }}>
-                    <td style={{ padding: 'var(--space-3) var(--space-4)' }}>
+                  <tr key={c.id} className="border-b border-outline-variant align-top">
+                    <td className="py-3 px-4">
                       {isEditing ? (
-                        <textarea
-                          className="input"
-                          rows={2}
-                          value={editFront}
-                          onChange={(e) => setEditFront(e.target.value)}
-                        />
+                        <div className="space-y-2">
+                          <textarea
+                            className="input"
+                            rows={2}
+                            value={editFront}
+                            onChange={(e) => setEditFront(e.target.value)}
+                          />
+                          {nodes.length > 0 && (
+                            <select
+                              aria-label="Graph Node"
+                              className="input h-9 px-2 text-xs"
+                              value={editNodeId}
+                              onChange={(e) => setEditNodeId(e.target.value)}
+                            >
+                              <option value="">Auto-match graph node</option>
+                              {editNodeId && !nodes.some((n) => n.id === editNodeId) && (
+                                <option value={editNodeId}>{editNodeId}</option>
+                              )}
+                              {nodes.map((n) => (
+                                <option key={n.id} value={n.id}>
+                                  {n.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
                       ) : (
-                        <MarkdownRenderer content={c.front} className="flashcard-compact-md" />
+                        <div className="space-y-1">
+                          <MarkdownRenderer content={c.front} className="flashcard-compact-md" />
+                          {nodeLabel && (
+                            <span className="inline-block text-xs px-2 py-0.5 rounded-full bg-surface-container-high border border-outline-variant text-on-surface-variant font-mono">
+                              {nodeLabel}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </td>
-                    <td style={{ padding: 'var(--space-3) var(--space-4)' }}>
+                    <td className="py-3 px-4">
                       {isEditing ? (
                         <textarea
                           className="input"
@@ -192,40 +222,47 @@ export default function CardBrowser({
                         <MarkdownRenderer content={c.back} className="flashcard-compact-md" />
                       )}
                     </td>
-                    <td style={{ padding: 'var(--space-3) var(--space-4)' }}>
-                      <span style={{
-                        fontSize: '10px',
-                        fontWeight: 600,
-                        padding: '2px 8px',
-                        borderRadius: 'var(--radius-full)',
-                        background: `${stateInfo.color}15`,
-                        color: stateInfo.color,
-                        display: 'inline-block',
-                      }}>
+                    <td className="py-3 px-4">
+                      <span
+                        className="text-xs font-semibold px-2 py-0.5 rounded-full bg-surface-container-high border border-outline-variant inline-block"
+                        style={{ color: stateInfo.color }}
+                      >
                         {stateInfo.label}
                       </span>
                     </td>
-                    <td style={{ padding: 'var(--space-3) var(--space-4)', color: 'var(--color-text-secondary)' }}>
+                    <td className="py-3 px-4 font-mono tabular-nums text-on-surface-variant">
                       {c.state === 2 ? `${c.interval || 0}d` : '-'}
                     </td>
-                    <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right' }}>
-                      <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                    <td className="py-3 px-4 text-right">
+                      <div className="flex gap-1.5 justify-end">
                         {isEditing ? (
                           <>
-                            <button className="btn btn-ghost btn-sm" onClick={() => setEditingCardId(null)}>
+                            <button className="btn btn-ghost btn-sm min-h-[44px]" onClick={() => setEditingCardId(null)}>
                               Cancel
                             </button>
-                            <button className="btn btn-primary btn-sm" onClick={() => saveEdit(c.id)}>
+                            <button className="btn btn-primary btn-sm min-h-[44px]" onClick={() => saveEdit(c.id)}>
                               Save
                             </button>
                           </>
                         ) : (
                           <>
-                            <button className="btn btn-ghost btn-icon btn-sm" onClick={() => startEdit(c)} title="Edit Card">
-                              <Edit2 size={12} />
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-icon min-w-[44px] min-h-[44px]"
+                              onClick={() => startEdit(c)}
+                              title="Edit Card"
+                              aria-label="Edit Card"
+                            >
+                              <Edit2 size={14} />
                             </button>
-                            <button className="btn btn-ghost btn-icon btn-sm" onClick={() => onDeleteCard(c.id)} title="Delete Card" style={{ color: 'var(--color-error)' }}>
-                              <Trash2 size={12} />
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-icon min-w-[44px] min-h-[44px] text-error"
+                              onClick={() => onDeleteCard(c.id)}
+                              title="Delete Card"
+                              aria-label="Delete Card"
+                            >
+                              <Trash2 size={14} />
                             </button>
                           </>
                         )}

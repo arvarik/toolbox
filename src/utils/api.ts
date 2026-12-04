@@ -208,6 +208,7 @@ export async function request<T = unknown>(
 
   const headers: Record<string, string> = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+    'X-Timezone-Offset': String(new Date().getTimezoneOffset()),
     ...getActiveKitHeaders(options.kitSlug),
     ...(options.headers ?? {}),
   }

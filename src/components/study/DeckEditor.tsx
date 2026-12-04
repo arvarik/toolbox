@@ -6,6 +6,7 @@ export interface EditableCardItem {
   front: string
   back: string
   prerequisite_id?: string | null
+  node_id?: string | null
 }
 
 export interface DeckSavePayload {
@@ -23,6 +24,7 @@ export interface DeckEditorProps {
     tags?: string
   } | null
   cards?: ReadonlyArray<EditableCardItem>
+  nodes?: ReadonlyArray<{ id: string; name: string }>
   onSave: (payload: DeckSavePayload) => void
   onCancel: () => void
 }
@@ -36,6 +38,7 @@ const makeCardId = () => `card-${Date.now()}-${++nextCardSeq}`
 export default function DeckEditor({
   deck,
   cards: initialCards = [],
+  nodes = [],
   onSave,
   onCancel,
 }: DeckEditorProps) {
@@ -49,24 +52,35 @@ export default function DeckEditor({
           front: c.front,
           back: c.back,
           prerequisite_id: c.prerequisite_id ?? null,
+          node_id: c.node_id ?? null,
         }))
-      : [{ id: makeCardId(), front: '', back: '' }]
+      : [{ id: makeCardId(), front: '', back: '', node_id: null }]
   )
 
   const addCard = () => {
     setCards((prev) => [
       ...prev,
-      { id: makeCardId(), front: '', back: '' },
+      { id: makeCardId(), front: '', back: '', node_id: null },
     ])
   }
 
   const updateCard = (
     id: string,
-    field: 'front' | 'back' | 'prerequisite_id',
+    field: 'front' | 'back' | 'prerequisite_id' | 'node_id',
     value: string
   ) => {
     setCards((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, [field]: value } : c))
+      prev.map((c) =>
+        c.id === id
+          ? {
+              ...c,
+              [field]:
+                field === 'prerequisite_id' || field === 'node_id'
+                  ? value || null
+                  : value,
+            }
+          : c
+      )
     )
   }
 
@@ -86,15 +100,10 @@ export default function DeckEditor({
   }
 
   return (
-    <div style={{ padding: 'var(--space-6) var(--space-8)', maxWidth: 800 }} id="deck-editor">
+    <div className="p-4 sm:p-6 md:px-8 max-w-[800px]" id="deck-editor">
       {/* Header */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: 'var(--space-6)',
-      }}>
-        <h2 style={{ fontSize: 'var(--text-xl)', fontWeight: 700 }}>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <h2 className="font-serif text-xl font-normal text-on-surface">
           {deck ? 'Edit Deck' : 'New Deck'}
         </h2>
         <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
@@ -142,18 +151,11 @@ export default function DeckEditor({
             id="deck-tags-input"
           />
           {tags && (
-            <div style={{ display: 'flex', gap: 'var(--space-1)', flexWrap: 'wrap', marginTop: 'var(--space-2)' }}>
+            <div className="flex gap-1 flex-wrap mt-2">
               {tags.split(',').filter(Boolean).map((tag, i) => (
                 <span
                   key={i}
-                  style={{
-                    fontSize: '10px',
-                    padding: '2px 8px',
-                    borderRadius: 'var(--radius-full)',
-                    background: 'var(--color-accent-subtle)',
-                    color: 'var(--color-accent)',
-                    fontWeight: 600,
-                  }}
+                  className="text-xs px-2 py-0.5 rounded-full bg-surface-container-high border border-outline-variant text-on-surface-variant font-medium"
                 >
                   {tag.trim()}
                 </span>
@@ -187,37 +189,26 @@ export default function DeckEditor({
               className="card"
               style={{ padding: 'var(--space-4)' }}
             >
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 'var(--space-3)',
-                marginBottom: 'var(--space-3)',
-              }}>
+              <div className="flex items-center gap-3 mb-3">
                 <GripVertical
                   size={14}
-                  style={{ color: 'var(--color-text-disabled)', cursor: 'grab', flexShrink: 0 }}
+                  className="text-on-surface-variant cursor-grab shrink-0 opacity-60"
                 />
-                <span
-                  style={{
-                    fontSize: 'var(--text-xs)',
-                    fontWeight: 600,
-                    color: 'var(--color-text-tertiary)',
-                    flex: 1,
-                  }}
-                >
+                <span className="text-xs font-semibold text-on-surface-variant flex-1">
                   Card {index + 1}
                 </span>
                 <button
-                  className="btn btn-ghost btn-icon"
+                  type="button"
+                  className="btn btn-ghost btn-icon min-w-[44px] min-h-[44px]"
                   onClick={() => removeCard(card.id)}
                   disabled={cards.length <= 1}
                   aria-label="Remove card"
-                  style={{ width: 24, height: 24, opacity: cards.length <= 1 ? 0.3 : 0.6 }}
+                  style={{ opacity: cards.length <= 1 ? 0.3 : 0.7 }}
                 >
-                  <Trash2 size={12} />
+                  <Trash2 size={14} />
                 </button>
               </div>
-              <div className="deck-card-fields" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' }}>
+              <div className="deck-card-fields grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label
                     className="settings-label"
@@ -249,31 +240,62 @@ export default function DeckEditor({
                   />
                 </div>
               </div>
-              <div style={{ marginTop: 'var(--space-3)' }}>
-                <label
-                  className="settings-label"
-                  style={{ fontSize: 'var(--text-xs)', marginBottom: 'var(--space-1)' }}
-                >
-                  Prerequisite Card (optional)
-                </label>
-                <select
-                  className="input"
-                  value={card.prerequisite_id || ''}
-                  onChange={(e) => updateCard(card.id, 'prerequisite_id', e.target.value)}
-                  style={{ height: '32px', padding: '0 var(--space-2)' }}
-                >
-                  <option value="">None</option>
-                  {cards
-                    .filter((c) => c.id !== card.id && (c.front.trim() || c.id.startsWith('card-')))
-                    .map((c, i) => (
-                      <option key={c.id} value={c.id}>
-                        {c.front ? c.front.slice(0, 40) + (c.front.length > 40 ? '...' : '') : `Card ${i + 1}`}
-                      </option>
-                    ))}
-                </select>
-                <p style={{ fontSize: '10px', color: 'var(--color-text-tertiary)', marginTop: '4px' }}>
-                  This card will not appear in due queues until the prerequisite card is well-learned (Ease Factor ≥ 2.5).
-                </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
+                <div>
+                  <label
+                    className="settings-label text-xs mb-1"
+                    htmlFor={`card-prereq-${card.id}`}
+                  >
+                    Prerequisite Card (optional)
+                  </label>
+                  <select
+                    id={`card-prereq-${card.id}`}
+                    className="input h-9 px-2"
+                    value={card.prerequisite_id || ''}
+                    onChange={(e) => updateCard(card.id, 'prerequisite_id', e.target.value)}
+                  >
+                    <option value="">None</option>
+                    {cards
+                      .filter((c) => c.id !== card.id && (c.front.trim() || c.id.startsWith('card-')))
+                      .map((c, i) => (
+                        <option key={c.id} value={c.id}>
+                          {c.front ? c.front.slice(0, 40) + (c.front.length > 40 ? '...' : '') : `Card ${i + 1}`}
+                        </option>
+                      ))}
+                  </select>
+                  <p className="text-xs text-on-surface-variant mt-1">
+                    Unlocks once prerequisite reaches Review state (interval ≥ 1 day).
+                  </p>
+                </div>
+                {nodes.length > 0 && (
+                  <div>
+                    <label
+                      className="settings-label text-xs mb-1"
+                      htmlFor={`card-node-${card.id}`}
+                    >
+                      Graph Node (optional)
+                    </label>
+                    <select
+                      id={`card-node-${card.id}`}
+                      className="input h-9 px-2"
+                      value={card.node_id || ''}
+                      onChange={(e) => updateCard(card.id, 'node_id', e.target.value)}
+                    >
+                      <option value="">Auto-match by keywords</option>
+                      {card.node_id && !nodes.some((n) => n.id === card.node_id) && (
+                        <option value={card.node_id}>{card.node_id}</option>
+                      )}
+                      {nodes.map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.name}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-xs text-on-surface-variant mt-1">
+                      Links card health directly to a Knowledge Graph node.
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
           ))}

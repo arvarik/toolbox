@@ -96,6 +96,7 @@ interface GraphCanvasProps {
   visibleIds: Set<string> | null
   trackOrder: Map<string, number> | null
   selectedId: string | null
+  hasActiveTrack?: boolean
   onSelect: (nodeId: string | null) => void
 }
 
@@ -110,6 +111,7 @@ export default function GraphCanvas({
   visibleIds,
   trackOrder,
   selectedId,
+  hasActiveTrack = false,
   onSelect,
 }: GraphCanvasProps) {
   const isMobile = useIsMobile()
@@ -213,7 +215,7 @@ export default function GraphCanvas({
       >
         <Background variant={BackgroundVariant.Dots} gap={28} size={1} />
         <Controls showInteractive={false} position="bottom-right" />
-        {!isMobile && (
+        {!isMobile && !hasActiveTrack && (
           <MiniMap
             pannable
             zoomable

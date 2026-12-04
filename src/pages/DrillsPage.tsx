@@ -20,7 +20,7 @@ export default function DrillsPage() {
   const prefix = useKitRoutePrefix();
   const model = useAppStore((s) => s.model);
   const addToast = useAppStore((s) => s.addToast);
-  const { skeleton } = useActiveKit();
+  const { kit, skeleton } = useActiveKit();
 
   const [drills, setDrills] = useState<DrillItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -37,12 +37,19 @@ export default function DrillsPage() {
   useEffect(() => {
     if (nodeParam) {
       setGenNodeId(nodeParam);
-    } else if (!genNodeId && skeleton.graph.nodes.length > 0) {
+    } else if (
+      skeleton.graph.nodes.length > 0 &&
+      (!genNodeId || !skeleton.graph.nodes.some((n) => n.id === genNodeId))
+    ) {
       setGenNodeId(skeleton.graph.nodes[0].id);
+    } else if (skeleton.graph.nodes.length === 0) {
+      setGenNodeId("");
     }
   }, [nodeParam, skeleton.graph.nodes, genNodeId]);
 
   const loadDrills = useCallback(async () => {
+    void kit?.id;
+    void prefix;
     setLoading(true);
     try {
       const list = await drillsApi.list(nodeParam || undefined);
@@ -62,7 +69,7 @@ export default function DrillsPage() {
     } finally {
       setLoading(false);
     }
-  }, [nodeParam, addToast]);
+  }, [nodeParam, kit?.id, prefix, addToast]);
 
   useEffect(() => {
     void loadDrills();

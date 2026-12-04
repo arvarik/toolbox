@@ -91,17 +91,48 @@ function toSessionCard(
   card: GraphCardRow,
   deckIndex: Map<string, { name: string; settings: DeckSettings }>,
   nodeName: string,
+  isRemediation = false,
 ) {
   const deck = deckIndex.get(card.deck_id);
   return {
     ...card,
     deckName: deck?.name || "",
     nodeName,
+    ...(isRemediation ? { is_remediation: 1 } : {}),
     srs_previews: getCardPreviews(
       card,
       deck?.settings || parseDeckSettings(null),
     ),
   };
+}
+
+function sessionPriorityRank(
+  card: GraphCardRow,
+  remediationIds: Set<string>,
+): number {
+  if (remediationIds.has(card.id)) return 0;
+  const state = card.state || 0;
+  if (state === 2 || state === 3) return 1;
+  if (state === 1) return 2;
+  return 3;
+}
+
+function sortStudyableByPriority(
+  cards: GraphCardRow[],
+  remediationIds: Set<string>,
+): GraphCardRow[] {
+  return [...cards].sort((a, b) => {
+    const rankDiff =
+      sessionPriorityRank(a, remediationIds) -
+      sessionPriorityRank(b, remediationIds);
+    if (rankDiff !== 0) return rankDiff;
+    const nextA = parseUtcTimestampMs(a.next_review);
+    const nextB = parseUtcTimestampMs(b.next_review);
+    const timeA = Number.isFinite(nextA) ? nextA : Number.POSITIVE_INFINITY;
+    const timeB = Number.isFinite(nextB) ? nextB : Number.POSITIVE_INFINITY;
+    if (timeA !== timeB) return timeA - timeB;
+    return a.id.localeCompare(b.id);
+  });
 }
 
 router.get(["/", "/health"], (req, res) => {
@@ -136,6 +167,7 @@ router.get(["/", "/health"], (req, res) => {
         counts: entry.counts,
         ready: entry.ready,
         locked: entry.locked,
+        unsatisfiedPrereqs: entry.unsatisfiedPrereqs,
       };
     });
 
@@ -328,10 +360,14 @@ router.post("/nodes/:id/session", (req, res) => {
     const linked = cards.filter((c) =>
       (cardNodeIndex.get(c.id) || []).includes(node.id),
     );
-    const studyable = linked.filter((c) => isStudyableNow(c, now));
+    const remediationIds = openRemediationIds(scope, kit.id);
+    const studyable = sortStudyableByPriority(
+      linked.filter((c) => isStudyableNow(c, now)),
+      remediationIds,
+    );
     const session = studyable
       .slice(0, 20)
-      .map((c) => toSessionCard(c, deckIndex, node.name));
+      .map((c) => toSessionCard(c, deckIndex, node.name, remediationIds.has(c.id)));
 
     res.json({ cards: session, nodeName: node.name });
   } catch (err) {
@@ -363,6 +399,7 @@ router.post("/tracks/:id/session", (req, res) => {
     const byId = nodeMap(graphDef.nodes);
 
     const orderedNodeIds = expandTrack(track, graphDef.nodes, graphDef.edges);
+    const remediationIds = openRemediationIds(scope, kit.id);
     const session: Array<ReturnType<typeof toSessionCard>> = [];
     const used = new Set<string>();
 
@@ -373,14 +410,16 @@ router.post("/tracks/:id/session", (req, res) => {
         (c) =>
           !used.has(c.id) && (cardNodeIndex.get(c.id) || []).includes(nodeId),
       );
-      const studyable = linked.filter((c) => isStudyableNow(c, now));
-      studyable.sort(
-        (a, b) => (a.state === 0 ? 1 : 0) - (b.state === 0 ? 1 : 0),
+      const studyable = sortStudyableByPriority(
+        linked.filter((c) => isStudyableNow(c, now)),
+        remediationIds,
       );
       for (const card of studyable) {
         if (session.length >= 30) break;
         used.add(card.id);
-        session.push(toSessionCard(card, deckIndex, nodeName));
+        session.push(
+          toSessionCard(card, deckIndex, nodeName, remediationIds.has(card.id)),
+        );
       }
     }
 

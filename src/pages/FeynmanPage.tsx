@@ -283,6 +283,20 @@ export default function FeynmanPage() {
       })
       setResult(evaluated)
       useAppStore.getState().bumpSrsVersion()
+      if ((evaluated.implicit_credit_count ?? 0) > 0) {
+        const count = evaluated.implicit_credit_count!
+        addToast({
+          type: 'success',
+          message: `FIRe Credit: +${count} prerequisite ${count === 1 ? 'card' : 'cards'} gained FSRS-6 stability.`,
+        })
+      }
+      if (evaluated.remediation && evaluated.remediation.length > 0) {
+        const count = evaluated.remediation.length
+        addToast({
+          type: 'info',
+          message: `Foundation checkup queued: ${count} prerequisite ${count === 1 ? 'card' : 'cards'} added to your next session.`,
+        })
+      }
       if (evaluated.pass) {
         useAppStore.getState().triggerAhaMoment()
       }

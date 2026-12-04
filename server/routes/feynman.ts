@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import db from "../db.ts";
 import { scopeOf } from "../platform/tenancy/scope.ts";
@@ -15,6 +16,9 @@ import {
   enforceAntiSycophancy,
   type EvaluationResultLlm,
 } from "../srs/antiSycophancy.ts";
+import { parseTzOffsetMinutes, resolveLocalDateString } from "../srs/scheduler.ts";
+import { applyImplicitPrerequisiteCredit } from "../graph/encompassing.ts";
+import { planNodeFailureRemediation } from "../graph/remediation.ts";
 
 const router = Router();
 
@@ -32,7 +36,13 @@ router.post(
         conceptName?: string;
         explanation?: string;
         model?: string;
+        tzOffset?: unknown;
       };
+    const tzOffsetMinutes = parseTzOffsetMinutes(
+      req.header("x-timezone-offset") ??
+        req.query?.tzOffset ??
+        (req.body as Record<string, unknown> | undefined)?.tzOffset,
+    );
 
     if (
       !explanation ||
@@ -55,9 +65,23 @@ router.post(
       typeof topicId === "string" &&
       topicId.trim()
     ) {
-      node = kit.skeleton.graph.nodes.find(
-        (n) => n.pillarId === pillarId.trim() && n.topicId === topicId.trim(),
+      const pId = pillarId.trim();
+      const tId = topicId.trim();
+      const matches = kit.skeleton.graph.nodes.filter(
+        (n) => n.pillarId === pId && n.topicId === tId,
       );
+      if (matches.length === 1) {
+        node = matches[0];
+      } else if (
+        matches.length > 1 &&
+        typeof conceptName === "string" &&
+        conceptName.trim()
+      ) {
+        const needle = conceptName.trim().toLowerCase();
+        node =
+          matches.find((n) => n.name.toLowerCase() === needle) ??
+          matches.find((n) => n.name.toLowerCase().includes(needle));
+      }
     }
 
     const effectivePillarId =
@@ -155,18 +179,67 @@ router.post(
       viewedWorkedSolution: false,
     });
 
-    db.prepare(
-      `INSERT INTO study_sessions (ownerId, date, count)
-       VALUES (?, date('now', 'localtime'), 1)
-       ON CONFLICT(ownerId, date) DO UPDATE SET count = count + 1`,
-    ).run(scope.ownerId);
+    const attemptId = randomUUID();
+    const localDate = resolveLocalDateString(tzOffsetMinutes);
+    const trimmedExplanation = explanation.trim();
+
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO feynman_attempts (
+           id, ownerId, kit_id, node_id, pillar_id, topic_id,
+           concept_name, explanation, score, mastery_eligible, feedback_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        attemptId,
+        scope.ownerId,
+        kit.id,
+        node?.id ?? null,
+        effectivePillarId,
+        effectiveTopicId,
+        targetConcept,
+        trimmedExplanation.slice(0, 32_000),
+        evaluation.score,
+        evaluation.masteryEligible ? 1 : 0,
+        JSON.stringify(evaluation),
+      );
+
+      db.prepare(
+        `INSERT INTO study_sessions (ownerId, date, count)
+         VALUES (?, ?, 1)
+         ON CONFLICT(ownerId, date) DO UPDATE SET count = count + 1`,
+      ).run(scope.ownerId, localDate);
+    })();
+
+    let implicitCredit = {
+      updatedCardIds: [] as string[],
+      nodesCredited: [] as string[],
+    };
+    let remediation: ReturnType<typeof planNodeFailureRemediation> = [];
+
+    if (node) {
+      if (evaluation.masteryEligible && evaluation.score >= 0.8) {
+        implicitCredit = applyImplicitPrerequisiteCredit(db, scope, kit, {
+          nodeId: node.id,
+          weight: 1.0,
+        });
+      } else if (evaluation.score < 0.6) {
+        remediation = planNodeFailureRemediation(db, scope, kit, {
+          failedNodeId: node.id,
+          sourceRefId: attemptId,
+        });
+      }
+    }
 
     res.json({
+      attemptId,
       conceptName: targetConcept,
       nodeId: node?.id ?? null,
       pillarId: effectivePillarId,
       topicId: effectiveTopicId,
       ...evaluation,
+      implicitCredit,
+      implicit_credit_count: implicitCredit.updatedCardIds.length,
+      remediation,
     });
   }),
 );

@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
-import Modal from '../shared/Modal'
 import { Save, RotateCcw } from 'lucide-react'
+import Modal from '../shared/Modal'
+import { HelpHint, ScrubberSlider } from '../ui'
 
 export interface DeckSchedulerSettings {
   new_limit: number
   review_limit: number
   steps: string
   lapse_steps: string
-  easy_bonus: number
+  desired_retention: number
+  easy_bonus?: number
 }
 
 export interface DeckOptionsTarget {
@@ -28,7 +30,12 @@ export const DEFAULT_DECK_SETTINGS: DeckSchedulerSettings = {
   review_limit: 200,
   steps: '1m 10m',
   lapse_steps: '10m',
-  easy_bonus: 1.3,
+  desired_retention: 0.9,
+}
+
+function clampRetention(raw: number | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0.9
+  return Math.min(0.97, Math.max(0.75, Math.round(raw * 100) / 100))
 }
 
 export default function DeckOptionsModal({
@@ -43,16 +50,17 @@ export default function DeckOptionsModal({
   const [reviewLimit, setReviewLimit] = useState<string>(String(settings.review_limit))
   const [steps, setSteps] = useState<string>(settings.steps)
   const [lapseSteps, setLapseSteps] = useState<string>(settings.lapse_steps)
-  const [easyBonus, setEasyBonus] = useState<string>(String(settings.easy_bonus))
+  const [desiredRetention, setDesiredRetention] = useState<number>(
+    clampRetention(settings.desired_retention),
+  )
 
-  // Sync form fields whenever a different deck is opened
   useEffect(() => {
     const next = { ...DEFAULT_DECK_SETTINGS, ...(deck?.settings || {}) }
     setNewLimit(String(next.new_limit))
     setReviewLimit(String(next.review_limit))
     setSteps(next.steps)
     setLapseSteps(next.lapse_steps)
-    setEasyBonus(String(next.easy_bonus))
+    setDesiredRetention(clampRetention(next.desired_retention))
   }, [deck?.id, deck?.settings, open])
 
   const handleReset = () => {
@@ -60,19 +68,20 @@ export default function DeckOptionsModal({
     setReviewLimit(String(DEFAULT_DECK_SETTINGS.review_limit))
     setSteps(DEFAULT_DECK_SETTINGS.steps)
     setLapseSteps(DEFAULT_DECK_SETTINGS.lapse_steps)
-    setEasyBonus(String(DEFAULT_DECK_SETTINGS.easy_bonus))
+    setDesiredRetention(DEFAULT_DECK_SETTINGS.desired_retention)
   }
 
   const handleSave = () => {
     const parsedNew = Number.parseInt(newLimit, 10)
     const parsedReview = Number.parseInt(reviewLimit, 10)
-    const parsedBonus = Number.parseFloat(easyBonus)
     onSave({
-      new_limit: Number.isNaN(parsedNew) ? 20 : parsedNew,
-      review_limit: Number.isNaN(parsedReview) ? 200 : parsedReview,
-      steps: steps.trim() || '1m 10m',
-      lapse_steps: lapseSteps.trim() || '10m',
-      easy_bonus: Number.isNaN(parsedBonus) ? 1.3 : parsedBonus,
+      new_limit: Number.isNaN(parsedNew) ? DEFAULT_DECK_SETTINGS.new_limit : Math.max(0, parsedNew),
+      review_limit: Number.isNaN(parsedReview)
+        ? DEFAULT_DECK_SETTINGS.review_limit
+        : Math.max(0, parsedReview),
+      steps: steps.trim() || DEFAULT_DECK_SETTINGS.steps,
+      lapse_steps: lapseSteps.trim() || DEFAULT_DECK_SETTINGS.lapse_steps,
+      desired_retention: clampRetention(desiredRetention),
     })
   }
 
@@ -82,16 +91,24 @@ export default function DeckOptionsModal({
       onClose={onClose}
       title={`Options: ${deck?.name ?? ''}`}
       footer={
-        <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
-          <button className="btn btn-ghost" onClick={handleReset} style={{ gap: 6 }}>
+        <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+          <button
+            type="button"
+            className="btn btn-ghost min-h-[44px] gap-1.5"
+            onClick={handleReset}
+          >
             <RotateCcw size={14} />
             Reset Defaults
           </button>
-          <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
-            <button className="btn btn-ghost" onClick={onClose}>
+          <div className="flex gap-2">
+            <button type="button" className="btn btn-ghost min-h-[44px]" onClick={onClose}>
               Cancel
             </button>
-            <button className="btn btn-primary" onClick={handleSave} style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-primary min-h-[44px] gap-1.5"
+              onClick={handleSave}
+            >
               <Save size={14} />
               Save
             </button>
@@ -99,15 +116,19 @@ export default function DeckOptionsModal({
         </div>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+      <div className="flex flex-col gap-5">
         <div className="settings-field">
-          <label className="settings-label" style={{ fontWeight: 600 }}>Daily Limits</label>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)', marginTop: 'var(--space-1)' }}>
+          <label className="settings-label font-semibold">Daily Limits</label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-1">
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', marginBottom: 4, display: 'block' }}>
+              <label
+                htmlFor="deck-opt-new-limit"
+                className="text-xs text-on-surface-variant mb-1 block"
+              >
                 New cards / day
               </label>
               <input
+                id="deck-opt-new-limit"
                 type="number"
                 className="input"
                 min="0"
@@ -116,10 +137,14 @@ export default function DeckOptionsModal({
               />
             </div>
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', marginBottom: 4, display: 'block' }}>
+              <label
+                htmlFor="deck-opt-review-limit"
+                className="text-xs text-on-surface-variant mb-1 block"
+              >
                 Maximum reviews / day
               </label>
               <input
+                id="deck-opt-review-limit"
                 type="number"
                 className="input"
                 min="0"
@@ -131,16 +156,20 @@ export default function DeckOptionsModal({
         </div>
 
         <div className="settings-field">
-          <label className="settings-label" style={{ fontWeight: 600 }}>Learning Steps</label>
-          <p style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)', marginBottom: 'var(--space-2)' }}>
-            Space-separated intervals. Use &apos;m&apos; for minutes and &apos;h&apos; for hours (e.g. 1m 10m).
+          <label className="settings-label font-semibold">Learning Steps</label>
+          <p className="text-xs text-on-surface-variant mb-2">
+            Space-separated intervals using m, h, or s (e.g. 1m 10m).
           </p>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' }}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', marginBottom: 4, display: 'block' }}>
+              <label
+                htmlFor="deck-opt-steps"
+                className="text-xs text-on-surface-variant mb-1 block"
+              >
                 New card steps
               </label>
               <input
+                id="deck-opt-steps"
                 type="text"
                 className="input"
                 placeholder="1m 10m"
@@ -149,10 +178,14 @@ export default function DeckOptionsModal({
               />
             </div>
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', marginBottom: 4, display: 'block' }}>
+              <label
+                htmlFor="deck-opt-lapse-steps"
+                className="text-xs text-on-surface-variant mb-1 block"
+              >
                 Lapse relearning steps
               </label>
               <input
+                id="deck-opt-lapse-steps"
                 type="text"
                 className="input"
                 placeholder="10m"
@@ -164,21 +197,20 @@ export default function DeckOptionsModal({
         </div>
 
         <div className="settings-field">
-          <label className="settings-label" style={{ fontWeight: 600 }}>Advanced Scheduler Parameters</label>
-          <div style={{ marginTop: 'var(--space-1)' }}>
-            <label style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', marginBottom: 4, display: 'block' }}>
-              Easy Bonus multiplier
-            </label>
-            <input
-              type="number"
-              step="0.1"
-              min="1.0"
-              className="input"
-              style={{ maxWidth: '50%' }}
-              value={easyBonus}
-              onChange={(e) => setEasyBonus(e.target.value)}
-            />
+          <div className="flex items-center gap-1.5 mb-2">
+            <span className="settings-label font-semibold">FSRS-6 Target Retention</span>
+            <HelpHint text="Higher target retention shortens intervals to reduce forgetting; 90% balances recall and workload." />
           </div>
+          <ScrubberSlider
+            label="Desired Retention"
+            value={desiredRetention}
+            min={0.75}
+            max={0.97}
+            step={0.01}
+            ticks={[0.8, 0.85, 0.9, 0.95]}
+            formatValue={(v) => `${Math.round(v * 100)}%`}
+            onChange={(next) => setDesiredRetention(clampRetention(next))}
+          />
         </div>
       </div>
     </Modal>

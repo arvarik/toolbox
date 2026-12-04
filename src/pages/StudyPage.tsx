@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { useSearchParams } from 'react-router'
 import {
   Plus,
   Trash2,
@@ -11,6 +12,7 @@ import {
   Edit,
   Settings,
   Sparkles,
+  RotateCcw,
 } from 'lucide-react'
 import Skeleton from '../components/shared/Skeleton'
 import PullToRefresh from '../components/shared/PullToRefresh'
@@ -70,17 +72,20 @@ export interface StudyDeckItem {
 const errMsg = (err: unknown, fallback: string) =>
   err instanceof Error && err.message ? err.message : fallback
 
-const QUICK_BTN_STYLE = { width: 28, height: 28 } as const
-
 const mapCardFromApi = (c: FlashcardItem): FlashcardItem => ({
   id: c.id,
   deck_id: c.deck_id,
   deckName: c.deckName,
+  node_id: c.node_id ?? null,
   front: c.front,
   back: c.back,
   ease_factor: c.ease_factor,
   interval: c.interval,
   repetitions: c.repetitions,
+  stability: c.stability ?? null,
+  difficulty: c.difficulty ?? null,
+  lapses: c.lapses ?? 0,
+  last_reviewed: c.last_reviewed ?? null,
   next_review: c.next_review ?? null,
   state: c.state || 0,
   learning_step: c.learning_step || 0,
@@ -119,12 +124,19 @@ export default function StudyPage() {
   const { kit, kitSlug, skeleton } = useActiveKit()
   const prefix = useKitRoutePrefix()
 
+  const [searchParams, setSearchParams] = useSearchParams()
+  const deepLinkDeckId = searchParams.get('deck')
+  const deepLinkCardId = searchParams.get('card')
+
   const [view, setView] = useState<StudyViewMode>('list')
   const isMobile = useIsMobile()
 
   const [decks, setDecks] = useState<StudyDeckItem[]>([])
   const [isLoading, setIsLoading] = useState(true)
+  const [loadingDeck, setLoadingDeck] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [selectedDeck, setSelectedDeck] = useState<StudyDeckItem | null>(null)
+  const [initialCardId, setInitialCardId] = useState<string | undefined>(undefined)
   const [searchQuery, setSearchQuery] = useState('')
   const [activeTag, setActiveTag] = useState('')
   const [deleteModal, setDeleteModal] = useState<StudyDeckItem | null>(null)
@@ -133,6 +145,7 @@ export default function StudyPage() {
   const [isLoadingStarter, setIsLoadingStarter] = useState(false)
 
   const fetchSeqRef = useRef(0)
+  const handledDeepLinkRef = useRef<string | null>(null)
 
   const isCustomKit = Boolean(kit && skeleton?.identity?.slug && skeleton.identity.slug !== 'system-design')
   const kitStarterDeck = skeleton?.seeds?.starterDeck
@@ -141,6 +154,7 @@ export default function StudyPage() {
   const fetchDecks = useCallback(async (isRefresh = false) => {
     const seq = ++fetchSeqRef.current
     if (!isRefresh) setIsLoading(true)
+    setLoadError(null)
     try {
       const fetchStudySessions = studySessionsApi.list()
       const [list, sessions] = await Promise.all([
@@ -154,23 +168,28 @@ export default function StudyPage() {
       if (Array.isArray(sessions)) {
         setStudySessions(sessions as StudySessionDay[])
       }
-    } catch {
-      // Ignore
+    } catch (err) {
+      if (seq !== fetchSeqRef.current) return
+      const msg = errMsg(err, 'Failed to load flashcard decks')
+      setLoadError(msg)
+      addToast({ type: 'error', message: msg })
     } finally {
       if (seq === fetchSeqRef.current) {
         setIsLoading(false)
       }
     }
-  }, [])
+  }, [addToast])
 
   // Reset sub-views/modals and reload decks when active Kit or route prefix changes
   useEffect(() => {
     setView('list')
     setSelectedDeck(null)
+    setInitialCardId(undefined)
     setSearchQuery('')
     setActiveTag('')
     setDeleteModal(null)
     setOptionsModalDeck(null)
+    handledDeepLinkRef.current = null
     void fetchDecks()
   }, [kit?.id, kitSlug, prefix, fetchDecks])
 
@@ -184,13 +203,32 @@ export default function StudyPage() {
           tags: (skeleton?.identity?.tags || []).join(', '),
           color_index: 0,
         })) as { id: string }
+        const keyToCardId = new Map<string, string>()
+        const pendingPrereqs: Array<{ cardId: string; prereqKey: string }> = []
         for (const seedCard of kitStarterDeck.cards) {
-          await flashcardsApi.create(created.id, {
+          const cardRes = (await flashcardsApi.create(created.id, {
             front: seedCard.front,
             back: seedCard.back,
+            node_id: seedCard.nodeId || null,
             source_pillar_id: seedCard.pillarId || null,
             source_topic_id: seedCard.topicId || null,
-          })
+            source_section_id: seedCard.sectionId || null,
+          })) as { id?: string } | null
+          if (cardRes?.id && seedCard.key) {
+            keyToCardId.set(seedCard.key, cardRes.id)
+            if (seedCard.prerequisiteKey) {
+              pendingPrereqs.push({
+                cardId: cardRes.id,
+                prereqKey: seedCard.prerequisiteKey,
+              })
+            }
+          }
+        }
+        for (const { cardId, prereqKey } of pendingPrereqs) {
+          const prereqId = keyToCardId.get(prereqKey)
+          if (prereqId && prereqId !== cardId) {
+            await flashcardsApi.update(created.id, cardId, { prerequisite_id: prereqId })
+          }
         }
         await fetchDecks(true)
         addToast({
@@ -241,125 +279,92 @@ export default function StudyPage() {
     return matchesSearch && matchesTag
   })
 
-  const openFullDeck = async (
-    deck: StudyDeckItem,
+  const openFullDeck = useCallback(async (
+    deckOrId: StudyDeckItem | string,
     targetView: StudyViewMode,
-    eagerView = true,
+    eagerView = false,
   ) => {
-    setSelectedDeck(deck)
-    if (eagerView) setView(targetView)
-    try {
-      const fullDeck = (await decksApi.get(deck.id)) as RawApiDeck
-      setSelectedDeck(mapDeckFromApi(fullDeck))
-      if (!eagerView) setView(targetView)
-    } catch {
-      // Ignore
+    const deckId = typeof deckOrId === 'string' ? deckOrId : deckOrId.id
+    if (eagerView && typeof deckOrId !== 'string') {
+      setSelectedDeck(deckOrId)
+      setView(targetView)
     }
-  }
+    setLoadingDeck(true)
+    try {
+      const fullDeck = (await decksApi.get(deckId)) as RawApiDeck
+      setSelectedDeck(mapDeckFromApi(fullDeck))
+      setView(targetView)
+    } catch (err) {
+      addToast({ type: 'error', message: errMsg(err, 'Failed to load deck details') })
+      if (!eagerView) {
+        setSelectedDeck(null)
+        setView('list')
+      }
+    } finally {
+      setLoadingDeck(false)
+    }
+  }, [addToast])
 
-  const handleDeckClick = (deck: StudyDeckItem) => openFullDeck(deck, 'study')
-  const handleEditDeck = (deck: StudyDeckItem) => openFullDeck(deck, 'edit')
+  useEffect(() => {
+    if (!deepLinkDeckId) return
+    const linkKey = `${kitSlug ?? ''}:${deepLinkDeckId}:${deepLinkCardId ?? ''}`
+    if (handledDeepLinkRef.current === linkKey) return
+    handledDeepLinkRef.current = linkKey
+    setInitialCardId(deepLinkCardId || undefined)
+    void openFullDeck(deepLinkDeckId, 'study', false)
+  }, [deepLinkDeckId, deepLinkCardId, kitSlug, openFullDeck])
+
+  const handleDeckClick = (deck: StudyDeckItem) => {
+    setInitialCardId(undefined)
+    void openFullDeck(deck, 'study', false)
+  }
+  const handleEditDeck = (deck: StudyDeckItem) => openFullDeck(deck, 'edit', false)
 
   const handleReviewDeck = async (deck: StudyDeckItem) => {
-    setSelectedDeck(deck)
-    setView('review')
+    setInitialCardId(undefined)
+    setLoadingDeck(true)
     try {
       const dueCards = (await flashcardsApi.due(deck.id)) as FlashcardItem[]
       setSelectedDeck({
         ...deck,
         cards: Array.isArray(dueCards) ? dueCards.map(mapCardFromApi) : [],
       })
-    } catch {
-      // Ignore
+      setView('review')
+    } catch (err) {
+      addToast({ type: 'error', message: errMsg(err, 'Failed to load due cards') })
+    } finally {
+      setLoadingDeck(false)
     }
   }
 
   const handleNewDeck = () => {
+    setInitialCardId(undefined)
     setSelectedDeck(null)
     setView('new')
   }
 
   const handleSaveDeck = async (data: DeckSavePayload) => {
     const colorIndex = selectedDeck ? selectedDeck.colorIndex : decks.length % 8
-    const tempId = selectedDeck ? selectedDeck.id : `deck-${Date.now()}`
-    const mappedCards: FlashcardItem[] = (data.cards || []).map((c) => ({
-      id: c.id,
-      front: c.front,
-      back: c.back,
-      prerequisite_id: c.prerequisite_id ?? null,
-    }))
-
-    if (selectedDeck) {
-      setDecks((prev) =>
-        prev.map((d) =>
-          d.id === selectedDeck.id
-            ? {
-                ...d,
-                name: data.name,
-                description: data.description,
-                tags: data.tags || '',
-                cards: mappedCards,
-                cardCount: mappedCards.length,
-              }
-            : d,
-        ),
-      )
-    } else {
-      const newDeck: StudyDeckItem = {
-        id: tempId,
-        name: data.name,
-        description: data.description,
-        tags: data.tags || '',
-        colorIndex,
-        cardCount: mappedCards.length,
-        newCount: mappedCards.length,
-        learnCount: 0,
-        dueCount: 0,
-        lastStudied: 'Never studied',
-        progress: 0,
-        settings: DEFAULT_DECK_SETTINGS,
-        cards: mappedCards,
-      }
-      setDecks((prev) => [...prev, newDeck])
-    }
-    setView('list')
-    setSelectedDeck(null)
+    const targetDeckId = selectedDeck ? selectedDeck.id : `deck-${Date.now()}`
+    const currentCards = data.cards || []
 
     try {
+      let deckId = targetDeckId
+      const existingCards = selectedDeck?.cards || []
       if (selectedDeck) {
-        await decksApi.update(tempId, {
+        await decksApi.update(targetDeckId, {
           name: data.name,
           description: data.description,
           tags: data.tags || '',
           color_index: colorIndex,
         })
 
-        const existingCards = selectedDeck.cards || []
-        const currentCards = data.cards || []
-
         const deletedCards = existingCards.filter(
           (ec) => !currentCards.some((cc) => cc.id === ec.id),
         )
         for (const card of deletedCards) {
-          await flashcardsApi.delete(tempId, card.id)
+          await flashcardsApi.delete(targetDeckId, card.id)
         }
-
-        for (const card of currentCards) {
-          const isNew = String(card.id).startsWith('card-')
-          const payload = {
-            front: card.front,
-            back: card.back,
-            ...(card.prerequisite_id !== undefined
-              ? { prerequisite_id: card.prerequisite_id || null }
-              : {}),
-          }
-          if (isNew) {
-            await flashcardsApi.create(tempId, payload)
-          } else {
-            await flashcardsApi.update(tempId, card.id, payload)
-          }
-        }
-        addToast({ type: 'success', message: 'Deck updated successfully' })
       } else {
         const deck = (await decksApi.create({
           name: data.name,
@@ -367,27 +372,64 @@ export default function StudyPage() {
           tags: data.tags || '',
           color_index: colorIndex,
         })) as { id?: string } | null
-        const deckId = deck?.id || tempId
-        if (deckId !== tempId) {
-          setDecks((prev) =>
-            prev.map((d) => (d.id === tempId ? { ...d, id: deckId } : d)),
-          )
-        }
-        const currentCards = data.cards || []
-        for (const card of currentCards) {
-          await flashcardsApi.create(deckId, {
+        deckId = deck?.id || targetDeckId
+      }
+
+      const idMap = new Map<string, string>()
+      const pendingPrereqs: Array<{ cardId: string; rawPrereqId: string }> = []
+
+      // Pass 1: create/update cards and map temporary `card-*` IDs to real UUIDs
+      for (const card of currentCards) {
+        const isNew = String(card.id).startsWith('card-')
+        const rawPrereq = card.prerequisite_id || null
+        const hasTempPrereq = Boolean(rawPrereq && String(rawPrereq).startsWith('card-'))
+
+        if (isNew) {
+          const created = (await flashcardsApi.create(deckId, {
             front: card.front,
             back: card.back,
-            ...(card.prerequisite_id ? { prerequisite_id: card.prerequisite_id } : {}),
+            ...(card.node_id !== undefined ? { node_id: card.node_id || null } : {}),
+            ...(rawPrereq && !hasTempPrereq ? { prerequisite_id: rawPrereq } : {}),
+          })) as { id?: string } | null
+          const realId = created?.id || card.id
+          idMap.set(card.id, realId)
+          if (hasTempPrereq && rawPrereq) {
+            pendingPrereqs.push({ cardId: realId, rawPrereqId: rawPrereq })
+          }
+        } else {
+          idMap.set(card.id, card.id)
+          await flashcardsApi.update(deckId, card.id, {
+            front: card.front,
+            back: card.back,
+            ...(card.node_id !== undefined ? { node_id: card.node_id || null } : {}),
+            ...(hasTempPrereq ? {} : { prerequisite_id: rawPrereq }),
+          })
+          if (hasTempPrereq && rawPrereq) {
+            pendingPrereqs.push({ cardId: card.id, rawPrereqId: rawPrereq })
+          }
+        }
+      }
+
+      // Pass 2: resolve temporary prerequisite IDs now that all created cards have UUIDs
+      for (const { cardId, rawPrereqId } of pendingPrereqs) {
+        const resolvedPrereqId = idMap.get(rawPrereqId)
+        if (resolvedPrereqId && resolvedPrereqId !== cardId) {
+          await flashcardsApi.update(deckId, cardId, {
+            prerequisite_id: resolvedPrereqId,
           })
         }
-        addToast({ type: 'success', message: 'Deck created successfully' })
       }
 
       const list = await decksApi.list()
       if (Array.isArray(list)) {
         setDecks((list as RawApiDeck[]).map(mapDeckFromApi))
       }
+      setView('list')
+      setSelectedDeck(null)
+      addToast({
+        type: 'success',
+        message: selectedDeck ? 'Deck updated successfully' : 'Deck created successfully',
+      })
     } catch (err) {
       addToast({ type: 'error', message: errMsg(err, 'Failed to save deck') })
     }
@@ -398,8 +440,8 @@ export default function StudyPage() {
     try {
       const list = await decksApi.list()
       if (Array.isArray(list)) setDecks((list as RawApiDeck[]).map(mapDeckFromApi))
-    } catch {
-      /* ignore */
+    } catch (err) {
+      addToast({ type: 'error', message: errMsg(err, 'Failed to refresh decks') })
     }
   }
 
@@ -411,6 +453,14 @@ export default function StudyPage() {
   const backToList = () => {
     setView('list')
     setSelectedDeck(null)
+    setInitialCardId(undefined)
+    handledDeepLinkRef.current = null
+    if (searchParams.has('deck') || searchParams.has('card')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('deck')
+      next.delete('card')
+      setSearchParams(next, { replace: true })
+    }
     void refreshDecks()
   }
 
@@ -477,7 +527,7 @@ export default function StudyPage() {
 
   const handleSaveBrowserCard = async (
     cardId: string,
-    cardData: { front: string; back: string },
+    cardData: { front: string; back: string; node_id?: string | null },
   ) => {
     if (!selectedDeck) return
     try {
@@ -548,6 +598,17 @@ export default function StudyPage() {
     }
   }
 
+  if (loadingDeck) {
+    return (
+      <div className="study-layout" id="study-page">
+        <div className="study-main p-6 space-y-4">
+          <Skeleton style={{ width: '40%', height: 24 }} />
+          <Skeleton style={{ width: '100%', height: 220 }} />
+        </div>
+      </div>
+    )
+  }
+
   // Study view
   if ((view === 'study' || view === 'review') && selectedDeck) {
     return (
@@ -558,6 +619,7 @@ export default function StudyPage() {
             deckName={selectedDeck.name}
             deckId={selectedDeck.id}
             reviewMode={view === 'review'}
+            initialCardId={initialCardId}
             onBack={backToList}
           />
         </div>
@@ -579,6 +641,7 @@ export default function StudyPage() {
         <div className="study-main">
           <CardBrowser
             deck={selectedDeck}
+            nodes={skeleton?.graph?.nodes}
             onBack={backToList}
             onSaveCard={handleSaveBrowserCard}
             onDeleteCard={handleDeleteBrowserCard}
@@ -606,8 +669,10 @@ export default function StudyPage() {
       <div className="study-layout" id="study-page">
         <div className="study-main">
           <DeckEditor
+            key={selectedDeck ? `${selectedDeck.id}-${selectedDeck.cards.length}` : 'new-deck'}
             deck={selectedDeck}
             cards={selectedDeck ? selectedDeck.cards || [] : []}
+            nodes={skeleton?.graph?.nodes}
             onSave={(data) => void handleSaveDeck(data)}
             onCancel={() => {
               setView('list')
@@ -748,19 +813,18 @@ export default function StudyPage() {
                             {deck.dueCount} due
                           </div>
                         )}
-                        {/* Quick actions overlay */}
-                        <div className="deck-actions absolute top-3 right-3 flex gap-1 opacity-0 focus-within:opacity-100 transition-opacity">
+                        {/* Quick actions overlay (desktop hover/focus; static bar on touch/mobile) */}
+                        <div className="deck-actions absolute flex gap-1 opacity-0 focus-within:opacity-100 transition-opacity">
                           {deck.dueCount > 0 && (
                             <button
                               type="button"
-                              className="btn btn-ghost btn-icon btn-sm text-on-primary-wash"
+                              className="btn btn-ghost btn-icon btn-sm deck-action-btn text-on-primary-wash"
                               onClick={(e) => {
                                 e.stopPropagation()
                                 void handleReviewDeck(deck)
                               }}
                               title="Review Due Cards"
                               aria-label={`Review due cards in ${deck.name}`}
-                              style={QUICK_BTN_STYLE}
                             >
                               <Clock size={12} />
                             </button>
@@ -775,28 +839,26 @@ export default function StudyPage() {
                             <button
                               key={act.title}
                               type="button"
-                              className="btn btn-ghost btn-icon btn-sm"
+                              className="btn btn-ghost btn-icon btn-sm deck-action-btn"
                               onClick={(e) => {
                                 e.stopPropagation()
                                 act.run()
                               }}
                               title={act.title}
                               aria-label={`${act.title} ${deck.name}`}
-                              style={QUICK_BTN_STYLE}
                             >
                               {act.icon}
                             </button>
                           ))}
                           <button
                             type="button"
-                            className="btn btn-ghost btn-icon btn-sm text-error"
+                            className="btn btn-ghost btn-icon btn-sm deck-action-btn text-error"
                             onClick={(e) => {
                               e.stopPropagation()
                               setDeleteModal(deck)
                             }}
                             title="Delete"
                             aria-label={`Delete ${deck.name}`}
-                            style={QUICK_BTN_STYLE}
                           >
                             <Trash2 size={12} />
                           </button>
@@ -804,6 +866,22 @@ export default function StudyPage() {
                       </div>
                     ))}
                   </div>
+                ) : loadError && decks.length === 0 ? (
+                  <EmptyState
+                    icon={<RotateCcw size={24} />}
+                    title="Could not load decks"
+                    description={loadError}
+                    action={
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => void fetchDecks()}
+                      >
+                        <RotateCcw size={14} />
+                        Retry
+                      </button>
+                    }
+                  />
                 ) : decks.length === 0 ? (
                   <EmptyState
                     icon={<GraduationCap size={24} />}
