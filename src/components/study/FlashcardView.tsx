@@ -754,26 +754,14 @@ export default function FlashcardView({
                 />
               </div>
             }
-            footerSlot={
-              guideLink ? (
-                <div className="mt-4">
-                  <Link
-                    to={guideLink.url}
-                    className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-outline-variant bg-surface-container-low hover:bg-surface-container text-xs font-semibold text-on-surface transition"
-                  >
-                    <BookOpen size={13} />
-                    Review: {guideLink.sectionName}
-                  </Link>
-                </div>
-              ) : undefined
-            }
           />
 
           {guideLink && (
-            <div className="w-full max-w-2xl mt-2 sm:hidden">
+            <div className="w-full max-w-2xl mt-3">
               <Link
                 to={guideLink.url}
-                className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-outline-variant bg-surface-container-low text-xs font-semibold text-on-surface"
+                data-testid="review-in-guide-link"
+                className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-outline-variant bg-surface-container-low hover:bg-surface-container text-xs font-semibold text-on-surface transition"
               >
                 <BookOpen size={13} />
                 Review: {guideLink.sectionName}

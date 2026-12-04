@@ -404,6 +404,60 @@ describe('PR 2 Frontend Fixes — Study, FSRS-6 UI, Heatmap DST, Drills & Graph'
     )
   })
 
+  it('keeps Review-in-Guide link visible once for 4s across card transitions after rating Again', async () => {
+    apiMocks.cardsReview.mockResolvedValueOnce({
+      id: 'fc-again',
+      state: 3,
+      learning_step: 0,
+      srs_previews: { again: '1m', hard: '5m', good: '10m', easy: '1d' },
+    })
+
+    render(
+      <MemoryRouter>
+        <FlashcardView
+          reviewMode
+          deckId="d1"
+          deckName="Guide Link Deck"
+          cards={[
+            {
+              id: 'fc-again',
+              deck_id: 'd1',
+              front: 'What is Consistent Hashing?',
+              back: 'Hash ring.',
+              source_pillar_id: 'distributed-mechanics',
+              source_topic_id: 'partitioning-sharding',
+              source_section_id: 'description',
+              srs_previews: { again: '1m', hard: '5m', good: '10m', easy: '4d' },
+            },
+            {
+              id: 'fc-next',
+              deck_id: 'd1',
+              front: 'What is Sharding?',
+              back: 'Horizontal partitioning.',
+              srs_previews: { again: '1m', hard: '5m', good: '10m', easy: '4d' },
+            },
+          ]}
+        />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByTestId('reveal-answer-btn'))
+    fireEvent.click(screen.getByTestId('grade-btn-again'))
+
+    // After 150ms timer advances to fc-next (flipped=false), link stays visible once
+    expect(await screen.findByText('What is Sharding?')).toBeInTheDocument()
+    const linksBeforeFlip = screen.getAllByTestId('review-in-guide-link')
+    expect(linksBeforeFlip).toHaveLength(1)
+    expect(linksBeforeFlip[0]).toHaveAttribute(
+      'href',
+      '/guide/distributed-mechanics/partitioning-sharding#blueprint-description',
+    )
+
+    // Flipping the next card does not duplicate the link
+    fireEvent.click(screen.getByTestId('reveal-answer-btn'))
+    expect(screen.getAllByTestId('review-in-guide-link')).toHaveLength(1)
+  })
+
   it('resets DrillsPage state on kit switch and guards GuidedDrillWorkspace against stale submit races', async () => {
     apiMocks.drillsList.mockResolvedValue([])
     const kitA = makeTestKit({ id: 'ka', slug: 'kit-a', name: 'Kit A' })
