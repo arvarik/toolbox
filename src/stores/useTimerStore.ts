@@ -10,14 +10,30 @@ export type TimerMode = 'pomodoro' | 'shortBreak' | 'longBreak'
 export type TimerStatus = 'idle' | 'running' | 'paused' | 'finished'
 export type PlantState = 'seed' | 'sprout' | 'plant' | 'flower' | 'dead'
 
-const PLANT_EMOJI: Record<PlantState, string> = { seed: '🌱', sprout: '🌿', plant: '🪴', flower: '🌸', dead: '🥀' }
+export const MIN_TIMER_DURATION_MS = 60_000
+export const MAX_TIMER_DURATION_MS = 180 * 60_000
 
-/** Falls back to the seed for an unknown state restored from localStorage. */
-export const plantEmoji = (state: PlantState): string => PLANT_EMOJI[state] ?? '🌱'
+const PLANT_LABELS: Record<PlantState, string> = {
+  seed: 'Seed',
+  sprout: 'Sprout',
+  plant: 'Growing',
+  flower: 'Blooming',
+  dead: 'Wilted',
+}
+
+/** Human-readable focus plant growth stage (replaces raw emoji badges). */
+export const plantStageLabel = (state: PlantState): string => PLANT_LABELS[state] ?? 'Seed'
+
+/** Clamp a timer duration cleanly to [1m, 180m] so corrupted values cannot produce 0/NaN. */
+export function clampTimerDurationMs(ms: number, fallbackMs: number): number {
+  if (!Number.isFinite(ms)) return fallbackMs
+  return Math.min(MAX_TIMER_DURATION_MS, Math.max(MIN_TIMER_DURATION_MS, Math.round(ms)))
+}
 
 /** 90_000 → "01:30". */
 export function formatTime(ms: number): string {
-  const totalSec = Math.floor(ms / 1000)
+  const safeMs = Number.isFinite(ms) ? Math.max(0, ms) : 0
+  const totalSec = Math.floor(safeMs / 1000)
   const mins = Math.floor(totalSec / 60)
   const secs = totalSec % 60
   return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
@@ -63,7 +79,12 @@ const useTimerStore = create<TimerStoreState>()(
     (set, get) => ({
       durations: POMODORO_DURATIONS,
       setDuration: (mode, ms) =>
-        set((state) => ({ durations: { ...state.durations, [mode]: ms } })),
+        set((state) => ({
+          durations: {
+            ...state.durations,
+            [mode]: clampTimerDurationMs(ms, POMODORO_DURATIONS[mode]),
+          },
+        })),
 
       isStrictMode: true,
       setStrictMode: (isStrict) => set({ isStrictMode: isStrict }),
@@ -79,10 +100,15 @@ const useTimerStore = create<TimerStoreState>()(
       setTaskName: (name) => set({ taskName: name }),
 
       start: () => {
-        const { timeLeft, mode } = get()
+        const { timeLeft, mode, durations } = get()
+        const safeTimeLeft =
+          Number.isFinite(timeLeft) && timeLeft > 0
+            ? timeLeft
+            : clampTimerDurationMs(durations[mode], POMODORO_DURATIONS[mode])
         set({
           status: 'running',
-          endTime: Date.now() + timeLeft,
+          timeLeft: safeTimeLeft,
+          endTime: Date.now() + safeTimeLeft,
           focusLost: false,
           plantState: mode === 'pomodoro' ? 'seed' : 'flower',
         })
@@ -97,14 +123,16 @@ const useTimerStore = create<TimerStoreState>()(
 
       resume: () => {
         const { timeLeft } = get()
-        set({ status: 'running', endTime: Date.now() + timeLeft })
+        const safeTimeLeft = Number.isFinite(timeLeft) ? Math.max(0, timeLeft) : 0
+        set({ status: 'running', endTime: Date.now() + safeTimeLeft })
       },
 
       stop: () => {
         const { mode, durations } = get()
+        const nextDuration = clampTimerDurationMs(durations[mode], POMODORO_DURATIONS[mode])
         set({
           status: 'idle',
-          timeLeft: durations[mode],
+          timeLeft: nextDuration,
           endTime: null,
           focusLost: false,
           plantState: mode === 'pomodoro' ? 'seed' : 'flower',
@@ -113,12 +141,14 @@ const useTimerStore = create<TimerStoreState>()(
 
       addTime: (ms) => {
         const { status, timeLeft, endTime } = get()
-        const newTimeLeft = Math.max(0, timeLeft + ms)
+        const delta = Number.isFinite(ms) ? ms : 0
+        const baseTimeLeft = Number.isFinite(timeLeft) ? timeLeft : 0
+        const newTimeLeft = Math.max(0, baseTimeLeft + delta)
 
         if (status === 'running') {
           set({
             timeLeft: newTimeLeft,
-            endTime: endTime ? endTime + ms : Date.now() + newTimeLeft,
+            endTime: endTime ? Math.max(Date.now(), endTime + delta) : Date.now() + newTimeLeft,
           })
         } else {
           set({ timeLeft: newTimeLeft })
@@ -127,10 +157,11 @@ const useTimerStore = create<TimerStoreState>()(
 
       setMode: (newMode) => {
         const { durations } = get()
+        const nextDuration = clampTimerDurationMs(durations[newMode], POMODORO_DURATIONS[newMode])
         set({
           mode: newMode,
           status: 'idle',
-          timeLeft: durations[newMode],
+          timeLeft: nextDuration,
           endTime: null,
           focusLost: false,
           plantState: newMode === 'pomodoro' ? 'seed' : 'flower',
@@ -151,8 +182,8 @@ const useTimerStore = create<TimerStoreState>()(
             plantState: 'flower',
           })
         } else if (mode === 'pomodoro') {
-          const durationMs = durations.pomodoro
-          const progress = 1 - remaining / durationMs
+          const durationMs = clampTimerDurationMs(durations.pomodoro, POMODORO_DURATIONS.pomodoro)
+          const progress = Math.min(1, Math.max(0, 1 - remaining / durationMs))
           let newPlantState: PlantState = 'seed'
           if (progress > 0.75) newPlantState = 'flower'
           else if (progress > 0.5) newPlantState = 'plant'

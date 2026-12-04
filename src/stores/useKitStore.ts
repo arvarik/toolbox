@@ -139,7 +139,7 @@ export const useKitStore = create<KitStoreState>((set, get) => ({
     }
 
     const cached = get().kitCache[slug];
-    set(cached ? { activeKitSlug: slug, activeKit: cached } : { activeKitSlug: slug });
+    set({ activeKitSlug: slug, activeKit: cached ?? null });
 
     const kitsApi = getKitsApi();
     if (!kitsApi?.get) return cached ?? null;

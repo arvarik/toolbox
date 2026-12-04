@@ -25,23 +25,23 @@ const SEVERITY_CONFIG: Record<AuditSeverity, SeverityMeta> = {
   critical: {
     label: 'Critical',
     icon: AlertOctagon,
-    color: '#ef4444',
-    bg: 'rgba(239, 68, 68, 0.1)',
-    border: 'rgba(239, 68, 68, 0.25)',
+    color: 'var(--color-error)',
+    bg: 'var(--color-error-subtle)',
+    border: 'var(--color-outline-variant)',
   },
   warning: {
     label: 'Warning',
     icon: AlertTriangle,
-    color: '#f59e0b',
-    bg: 'rgba(245, 158, 11, 0.1)',
-    border: 'rgba(245, 158, 11, 0.25)',
+    color: 'var(--color-warning)',
+    bg: 'var(--color-warning-subtle)',
+    border: 'var(--color-outline-variant)',
   },
   info: {
     label: 'Suggestion',
     icon: Info,
-    color: '#60a5fa',
-    bg: 'rgba(96, 165, 250, 0.1)',
-    border: 'rgba(96, 165, 250, 0.25)',
+    color: 'var(--color-info)',
+    bg: 'var(--color-info-subtle)',
+    border: 'var(--color-outline-variant)',
   },
 }
 
@@ -94,6 +94,31 @@ export default function ArchitectureAuditModal({
     setCritiqueResult(null)
     setCritiqueError('')
   }, [mode])
+
+  // Restore latest persisted critique for saved boards when modal opens
+  useEffect(() => {
+    if (!open || !boardId || String(boardId).startsWith('local-')) return
+    if (typeof canvasCritiqueApi.listCritiques !== 'function') return
+    let cancelled = false
+    canvasCritiqueApi
+      .listCritiques(boardId)
+      .then((res) => {
+        if (cancelled) return
+        const latest = res?.critiques?.[0]
+        if (latest) {
+          setCritiqueResult((prev) => prev ?? latest)
+          if (latest.goal) {
+            setCritiqueGoal((prev) => prev || latest.goal || '')
+          }
+        }
+      })
+      .catch(() => {
+        // Silent: critique restore is best-effort
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, boardId])
 
   if (!open || !audit) return null
 
@@ -172,7 +197,7 @@ export default function ArchitectureAuditModal({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              background: `${color}15`,
+              background: 'var(--color-surface-container-low)',
               border: `2px solid ${color}`,
               color: color,
               fontSize: 'var(--text-lg)',
@@ -192,28 +217,19 @@ export default function ArchitectureAuditModal({
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 'var(--space-3)' }}>
+          <div className="flex flex-wrap gap-2">
             {stats.criticalCount > 0 && (
-              <span style={{
-                fontSize: 'var(--text-xs)', fontWeight: 700, padding: '3px 8px', borderRadius: 'var(--radius-full)',
-                background: 'rgba(239, 68, 68, 0.15)', color: '#ef4444'
-              }}>
+              <span className="rounded-full bg-error/15 px-2.5 py-0.5 text-xs font-bold text-danger">
                 {stats.criticalCount} Critical
               </span>
             )}
             {stats.warningCount > 0 && (
-              <span style={{
-                fontSize: 'var(--text-xs)', fontWeight: 700, padding: '3px 8px', borderRadius: 'var(--radius-full)',
-                background: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b'
-              }}>
+              <span className="rounded-full bg-warning/15 px-2.5 py-0.5 text-xs font-bold text-warning">
                 {stats.warningCount} Warnings
               </span>
             )}
             {stats.infoCount > 0 && (
-              <span style={{
-                fontSize: 'var(--text-xs)', fontWeight: 700, padding: '3px 8px', borderRadius: 'var(--radius-full)',
-                background: 'rgba(96, 165, 250, 0.15)', color: '#60a5fa'
-              }}>
+              <span className="rounded-full bg-info/15 px-2.5 py-0.5 text-xs font-bold text-info">
                 {stats.infoCount} Suggestions
               </span>
             )}
@@ -229,8 +245,8 @@ export default function ArchitectureAuditModal({
               gap: 'var(--space-3)',
               padding: 'var(--space-4)',
               borderRadius: 'var(--radius-md)',
-              background: 'rgba(34, 197, 94, 0.1)',
-              border: '1px solid rgba(34, 197, 94, 0.25)',
+              background: 'var(--color-success-subtle)',
+              border: '1px solid var(--color-outline-variant)',
               color: 'var(--color-success)',
             }}>
               <ShieldCheck size={20} />
@@ -288,7 +304,7 @@ export default function ArchitectureAuditModal({
                   display: 'flex',
                   alignItems: 'flex-start',
                   gap: 'var(--space-1)',
-                  background: 'rgba(255, 255, 255, 0.03)',
+                  background: 'var(--color-surface-container-low)',
                   padding: '6px 10px',
                   borderRadius: 'var(--radius-sm)',
                 }}>
@@ -374,7 +390,7 @@ export default function ArchitectureAuditModal({
           />
 
           {critiqueError && (
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-error, #ef4444)', fontWeight: 500 }}>
+            <div className="text-xs font-medium text-danger">
               {critiqueError}
             </div>
           )}

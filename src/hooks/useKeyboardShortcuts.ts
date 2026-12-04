@@ -14,17 +14,26 @@ export default function useKeyboardShortcuts(): void {
   const toggleChat = useAppStore((s) => s.toggleChat)
   const toggleTheme = useAppStore((s) => s.toggleTheme)
   const toggleCalcModal = useAppStore((s) => s.toggleCalcModal)
+  const togglePomodoroModal = useAppStore((s) => s.togglePomodoroModal)
   const toggleSearch = useAppStore((s) => s.toggleSearch)
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey
-      if (!mod) return
-      if (e.shiftKey || e.altKey) return
+      if (!mod || e.altKey) return
 
       const target = e.target as HTMLElement | null
       const tag = target?.tagName ? target.tagName.toLowerCase() : ''
       const isEditable = tag === 'input' || tag === 'textarea' || Boolean(target?.isContentEditable)
+
+      if (e.shiftKey) {
+        if (!isEditable && (e.key === 'l' || e.key === 'L')) {
+          e.preventDefault()
+          toggleTheme()
+        }
+        return
+      }
+
       const slug = extractKitSlugFromPathname(location.pathname)
       const prefix = slug ? `/k/${encodeURIComponent(slug)}` : ''
       const subPath = location.pathname.replace(/^\/k\/[^/]+/, '') || '/'
@@ -80,7 +89,7 @@ export default function useKeyboardShortcuts(): void {
         case '9':
           if (isEditable) break
           e.preventDefault()
-          window.dispatchEvent(new CustomEvent('toggle-pomodoro'))
+          togglePomodoroModal()
           break
         case 'e':
         case 'E':
@@ -118,13 +127,6 @@ export default function useKeyboardShortcuts(): void {
             toggleSidebar()
           }
           break
-        case 'd':
-        case 'D':
-          if (!isEditable) {
-            e.preventDefault()
-            toggleTheme()
-          }
-          break
         case 's':
         case 'S':
           if (subPath.startsWith('/builder') || subPath.startsWith('/canvas')) {
@@ -139,5 +141,5 @@ export default function useKeyboardShortcuts(): void {
 
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [navigate, location, toggleSidebar, toggleChat, toggleTheme, toggleCalcModal, toggleSearch])
+  }, [navigate, location, toggleSidebar, toggleChat, toggleTheme, toggleCalcModal, togglePomodoroModal, toggleSearch])
 }

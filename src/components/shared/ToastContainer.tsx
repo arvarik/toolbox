@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { CheckCircle, AlertCircle, Info } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import useAppStore from '../../stores/appStore'
@@ -19,15 +19,43 @@ const iconColorByType: Record<ToastType, string> = {
   info: 'var(--color-ink-muted)',
 }
 
+const TOAST_AUTO_DISMISS_MS = 4000
+
 export default function ToastContainer() {
   const toasts = useAppStore((s) => s.toasts)
   const removeToast = useAppStore((s) => s.removeToast)
+  const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
   useEffect(() => {
-    if (toasts.length === 0) return
-    const timers = toasts.map((t) => setTimeout(() => removeToast(t.id), 4000))
-    return () => timers.forEach(clearTimeout)
+    const activeIds = new Set(toasts.map((t) => t.id))
+
+    for (const [id, timer] of timersRef.current.entries()) {
+      if (!activeIds.has(id)) {
+        clearTimeout(timer)
+        timersRef.current.delete(id)
+      }
+    }
+
+    for (const t of toasts) {
+      if (!timersRef.current.has(t.id)) {
+        const timer = setTimeout(() => {
+          timersRef.current.delete(t.id)
+          removeToast(t.id)
+        }, TOAST_AUTO_DISMISS_MS)
+        timersRef.current.set(t.id, timer)
+      }
+    }
   }, [toasts, removeToast])
+
+  useEffect(() => {
+    const timers = timersRef.current
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer)
+      }
+      timers.clear()
+    }
+  }, [])
 
   const stackItems = useMemo<ToastMessage[]>(
     () =>

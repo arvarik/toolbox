@@ -23,6 +23,7 @@ export const OWNED_TABLES = [
   "drills",
   "drill_attempts",
   "boards",
+  "board_critiques",
   "chat_sessions",
   "kit_sources",
   "kit_source_chunks",

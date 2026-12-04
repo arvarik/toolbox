@@ -36,6 +36,63 @@ export interface AdminUserItem extends PublicUser {
   ownedCount?: number;
 }
 
+export interface IdentityItem {
+  id: string;
+  issuer: string;
+  email: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+  current?: boolean;
+}
+
+export interface MeResponse {
+  user: PublicUser;
+  via: string;
+  pendingEmail: string | null;
+}
+
+export interface AdminSettingsResponse {
+  registrationOpen: boolean;
+  sessionTtlDays: number;
+  sessionTtlRange?: { min: number; max: number; default: number };
+  instanceName: string;
+  instanceNameMax?: number;
+  mailConfigured?: boolean;
+  mailLinksReady?: boolean;
+  magicLinkSignIn?: boolean;
+  backupIntervalHours: number;
+  backupIntervalHoursSource?: string;
+  backupKeep: number;
+  backupKeepSource?: string;
+}
+
+export interface MailConfigResponse {
+  source: string;
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  hasPassword?: boolean;
+  passwordPreview?: string;
+  from: string;
+  replyTo: string;
+  publicUrl?: string | null;
+}
+
+export interface IntegrationsResponse {
+  oidc: {
+    configured: boolean;
+    source: string;
+    issuer: string | null;
+    clientId: string | null;
+    clientSecretPreview?: string | null;
+    name: string | null;
+    matchByEmail: boolean;
+    envIssuerInvalid?: boolean;
+    redirectUri: string;
+  };
+}
+
 export class AuthApiError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -162,6 +219,35 @@ export const authApi = {
       body: { token },
     }),
 
+  getMe: () => authFetch<MeResponse>("/auth/me"),
+  updateProfile: (data: {
+    displayName?: string | null;
+    username?: string;
+    email?: string;
+    currentPassword?: string;
+  }) =>
+    authFetch<{ user: PublicUser; pendingEmail: string | null }>("/auth/me", {
+      method: "PATCH",
+      body: data,
+    }),
+  cancelEmailChange: () =>
+    authFetch<{ ok: boolean }>("/auth/email-change", { method: "DELETE" }),
+
+  listIdentities: () =>
+    authFetch<{ identities: IdentityItem[]; matchByEmail: boolean }>(
+      "/auth/identities",
+    ),
+  startOidcLink: (currentPassword: string) =>
+    authFetch<{ url: string }>("/auth/oidc/link", {
+      method: "POST",
+      body: { currentPassword },
+    }),
+  unlinkIdentity: (id: string, currentPassword: string) =>
+    authFetch<{ ok: boolean }>(
+      `/auth/identities/${encodeURIComponent(id)}`,
+      { method: "DELETE", body: { currentPassword } },
+    ),
+
   listSessions: () => authFetch<{ sessions: SessionItem[] }>("/auth/sessions"),
   revokeOtherSessions: () =>
     authFetch<{ revoked: number }>("/auth/sessions", { method: "DELETE" }),
@@ -220,6 +306,11 @@ export const authApi = {
       method: "POST",
       body: data,
     }),
+  renamePasskey: (id: string, name: string) =>
+    authFetch<{ passkey: PasskeySummary }>(
+      `/auth/passkeys/${encodeURIComponent(id)}`,
+      { method: "PATCH", body: { name } },
+    ),
   deletePasskey: (id: string) =>
     authFetch<{ removed: boolean }>(
       `/auth/passkeys/${encodeURIComponent(id)}`,
@@ -229,6 +320,30 @@ export const authApi = {
 
 export const adminApi = {
   listUsers: () => authFetch<{ users: AdminUserItem[] }>("/admin/users"),
+  createUser: (data: {
+    email: string;
+    username: string;
+    displayName?: string | null;
+    role?: "admin" | "member";
+    temporaryPassword?: string;
+  }) =>
+    authFetch<{ user: AdminUserItem; temporaryPassword?: string }>(
+      "/admin/users",
+      { method: "POST", body: data },
+    ),
+  updateUser: (
+    id: string,
+    data: { role?: "admin" | "member"; displayName?: string | null },
+  ) =>
+    authFetch<{ user: AdminUserItem }>(
+      `/admin/users/${encodeURIComponent(id)}`,
+      { method: "PATCH", body: data },
+    ),
+  deleteUser: (id: string, decision?: "purge") =>
+    authFetch<{ deleted: boolean; counts?: Record<string, number> }>(
+      `/admin/users/${encodeURIComponent(id)}`,
+      { method: "DELETE", body: decision ? { decision } : {} },
+    ),
   disableUser: (id: string) =>
     authFetch<{ user: AdminUserItem }>(
       `/admin/users/${encodeURIComponent(id)}/disable`,
@@ -242,6 +357,11 @@ export const adminApi = {
   resetPassword: (id: string) =>
     authFetch<{ temporaryPassword: string }>(
       `/admin/users/${encodeURIComponent(id)}/reset-password`,
+      { method: "POST" },
+    ),
+  sendResetLink: (id: string) =>
+    authFetch<{ sent: boolean }>(
+      `/admin/users/${encodeURIComponent(id)}/reset-link`,
       { method: "POST" },
     ),
 
@@ -262,21 +382,52 @@ export const adminApi = {
       { method: "DELETE" },
     ),
 
-  getSettings: () =>
-    authFetch<{
-      registrationOpen: boolean;
-      sessionTtlDays: number;
-      instanceName: string;
-      backupIntervalHours: number;
-      backupKeep: number;
-    }>("/admin/settings"),
+  getSettings: () => authFetch<AdminSettingsResponse>("/admin/settings"),
   updateSettings: (data: {
     registrationOpen?: boolean;
     sessionTtlDays?: number;
     instanceName?: string;
+    magicLinkSignIn?: boolean;
     backupIntervalHours?: number;
     backupKeep?: number;
-  }) => authFetch("/admin/settings", { method: "PUT", body: data }),
+  }) =>
+    authFetch<AdminSettingsResponse>("/admin/settings", {
+      method: "PUT",
+      body: data,
+    }),
+
+  getMail: () => authFetch<MailConfigResponse>("/admin/mail"),
+  saveMail: (data: {
+    host: string;
+    port: number;
+    secure: boolean;
+    user?: string;
+    password?: string;
+    from: string;
+    replyTo?: string;
+  }) => authFetch<MailConfigResponse>("/admin/mail", { method: "PUT", body: data }),
+  deleteMail: () =>
+    authFetch<MailConfigResponse>("/admin/mail", { method: "DELETE" }),
+  testMail: (to?: string) =>
+    authFetch<{ sentTo: string }>("/admin/mail/test", {
+      method: "POST",
+      body: to ? { to } : {},
+    }),
+
+  getIntegrations: () => authFetch<IntegrationsResponse>("/admin/integrations"),
+  saveIntegrations: (data: {
+    oidc: {
+      issuer: string;
+      clientId: string;
+      clientSecret?: string;
+      name: string;
+      matchByEmail: boolean;
+    } | null;
+  }) =>
+    authFetch<IntegrationsResponse>("/admin/integrations", {
+      method: "PUT",
+      body: data,
+    }),
 
   listBackups: () => authFetch<{ backups: BackupInfo[] }>("/admin/backups"),
   createBackup: () =>

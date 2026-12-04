@@ -17,6 +17,7 @@ import useTimerStore from '../../stores/useTimerStore'
 import useKeyboardShortcuts from '../../hooks/useKeyboardShortcuts'
 import useIsMobile from '../../hooks/useIsMobile'
 import KeyboardShortcutsModal from '../shared/KeyboardShortcutsModal'
+import PomodoroModal from './PomodoroModal'
 import { configApi } from '../../utils/api'
 
 export function PageFallback() {
@@ -51,6 +52,8 @@ export default function Layout() {
   const [menuOpen, setMenuOpen] = useState(false)
   const searchOpen = useAppStore((s) => s.searchOpen)
   const setSearchOpen = useAppStore((s) => s.setSearchOpen)
+  const pomodoroModalOpen = useAppStore((s) => s.pomodoroModalOpen)
+  const setPomodoroModalOpen = useAppStore((s) => s.setPomodoroModalOpen)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const setApiKeysConfigured = useAppStore((s) => s.setApiKeysConfigured)
   const addToast = useAppStore((s) => s.addToast)
@@ -118,8 +121,13 @@ export default function Layout() {
     configApi
       .get()
       .then((data) => {
-        if (data.api_keys_configured) {
-          setApiKeysConfigured(data.api_keys_configured)
+        if (data.api_keys_configured || typeof data.api_key_configured === 'boolean') {
+          setApiKeysConfigured(
+            data.api_keys_configured ?? {},
+            typeof data.api_key_configured === 'boolean'
+              ? data.api_key_configured || Object.values(data.api_keys_configured ?? {}).some(Boolean)
+              : undefined,
+          )
         }
       })
       .catch(() => {})
@@ -170,6 +178,7 @@ export default function Layout() {
       <ToastContainer />
       <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      {pomodoroModalOpen && <PomodoroModal onClose={() => setPomodoroModalOpen(false)} />}
     </div>
   )
 }

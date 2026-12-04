@@ -202,10 +202,10 @@ function buildReport(
   const penalty = findings.reduce((sum, f) => sum + SEVERITY_PENALTY[f.severity], 0)
   const score = Math.max(0, Math.min(100, 100 - penalty))
   const [rating, color] =
-    score < 50 ? [ratings[0], 'var(--color-error, #ef4444)']
-    : score < 75 ? [ratings[1], 'var(--color-warning, #f59e0b)']
-    : score < 90 ? [ratings[2], 'var(--color-info, #60a5fa)']
-    : [ratings[3], 'var(--color-success, #22c55e)']
+    score < 50 ? [ratings[0], 'var(--color-error)']
+    : score < 75 ? [ratings[1], 'var(--color-warning)']
+    : score < 90 ? [ratings[2], 'var(--color-info)']
+    : [ratings[3], 'var(--color-success)']
   const count = (severity: AuditSeverity) => findings.filter((f) => f.severity === severity).length
   return {
     score,

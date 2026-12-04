@@ -604,32 +604,13 @@
   white-space: nowrap;
 }
 
-/* ---------- Responsive: calculator + graph ---------- */
-@media (max-width: 1100px) {
-  .latency-panels {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 900px) {
-  .calc-body {
-    grid-template-columns: 1fr;
-  }
-}
-
+/* ---------- Responsive: graph ---------- */
 @keyframes graphSheetUp {
   from { transform: translateY(24px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
 }
 
 @media (max-width: 768px) {
-  .calc-page {
-    padding-bottom: calc(var(--space-12) + env(safe-area-inset-bottom, 0px));
-  }
-
-  .calc-group-grid {
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  }
 
   .graph-header {
     padding: var(--space-2) var(--space-3);
@@ -796,7 +777,9 @@
   z-index: 2;
 }
 
-.builder-node:hover .builder-node-delete {
+.builder-node:hover .builder-node-delete,
+.builder-node.selected .builder-node-delete,
+.builder-node:focus-within .builder-node-delete {
   opacity: 0.9;
 }
 
@@ -816,6 +799,8 @@
 }
 
 .builder-node:hover .builder-node-handle,
+.builder-node.selected .builder-node-handle,
+.builder-node:focus-within .builder-node-handle,
 .react-flow__handle.connectingfrom,
 .react-flow__handle.connectingto {
   opacity: 1;
@@ -823,6 +808,20 @@
 
 .builder-node .builder-node-handle:hover {
   transform: scale(1.4);
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .builder-node .builder-node-delete {
+    opacity: 0.9;
+    width: 26px;
+    height: 26px;
+  }
+
+  .builder-node .builder-node-handle {
+    width: 16px;
+    height: 16px;
+    opacity: 0.95;
+  }
 }
 
 /* Builder edges: hint deletion on hover (click removes) */
@@ -850,6 +849,41 @@
   text-align: center;
   pointer-events: none;
   z-index: 5;
+  padding: var(--space-4);
+}
+
+.builder-canvas-empty-icon {
+  margin: 0 auto var(--space-3);
+  color: var(--color-on-surface-variant);
+}
+
+.builder-canvas-empty-text {
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.builder-protocol-select {
+  font-size: var(--text-xs);
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.builder-audit-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  background: var(--color-error);
+  color: var(--color-on-error, #2b0906);
+  font-size: 9px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  border-radius: var(--radius-full);
+  padding: 1px 5px;
+  line-height: 12px;
 }
 
 /* Toolbar hint text */

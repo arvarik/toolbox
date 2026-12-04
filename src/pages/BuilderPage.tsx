@@ -18,6 +18,7 @@ import {
   toFlowNodes,
   toFlowEdges,
   toBoardData,
+  categoryColor,
   DEFAULT_CONCEPT_PROTOCOLS,
   readStoreEdges,
   readStoreNodes,
@@ -37,7 +38,10 @@ interface ServerBoardDetail {
 export default function BuilderPage() {
   const toggleChat = useAppStore((s) => s.toggleChat)
   const setCalcModalOpen = useAppStore((s) => s.setCalcModalOpen)
+  const pendingCanvasExports = useAppStore((s) => s.pendingCanvasExports)
+  const consumeCanvasExports = useAppStore((s) => s.consumeCanvasExports)
   const [searchParams] = useSearchParams()
+  const requestedBoardId = searchParams.get('board')
   const nodes = useAppStore((s) => readStoreNodes(s))
   const edges = useAppStore((s) => readStoreEdges(s))
   const addToast = useAppStore((s) => s.addToast)
@@ -63,6 +67,7 @@ export default function BuilderPage() {
   const [activeBoard, setActiveBoard] = useState<string | null>(null)
   const [showTemplates, setShowTemplates] = useState(false)
   const [showAuditModal, setShowAuditModal] = useState(false)
+  const [boardSettledSeq, setBoardSettledSeq] = useState(0)
   const auditReport = useMemo<AuditReport>(
     () => auditArchitecture(nodes, edges, { mode: canvasMode }),
     [nodes, edges, canvasMode]
@@ -71,26 +76,64 @@ export default function BuilderPage() {
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastSavedData = useRef<string | null>(null)
   const boardOwnerKitRef = useRef<string | null | undefined>(undefined)
+  const boardSettledKitRef = useRef<string | null | undefined>(undefined)
   const currentKitSlugRef = useRef<string | null>(kitSlug ?? null)
   currentKitSlugRef.current = kitSlug ?? null
+  const localDraftsRef = useRef<Map<string, PersistedBoardData>>(new Map())
 
   // Track which board IDs are local-only (not yet saved to DB)
   const [unsavedIds, setUnsavedIds] = useState<Set<string>>(() => new Set())
 
+  // Latest active board snapshot for synchronous auto-save flush on switch/unmount
+  const flushContextRef = useRef<{
+    boardId: string | null
+    boardName: string | undefined
+    kitSlug: string | null
+    isUnsaved: boolean
+  }>({
+    boardId: null,
+    boardName: undefined,
+    kitSlug: kitSlug ?? null,
+    isUnsaved: true,
+  })
+  flushContextRef.current = {
+    boardId: activeBoard,
+    boardName: boards.find((b) => b.id === activeBoard)?.name,
+    kitSlug: kitSlug ?? null,
+    isUnsaved: activeBoard ? unsavedIds.has(activeBoard) : true,
+  }
+
+  const flushPendingSave = useCallback(() => {
+    if (autoSaveTimer.current) {
+      clearTimeout(autoSaveTimer.current)
+      autoSaveTimer.current = null
+    }
+    const { boardId, boardName, kitSlug: flushKitSlug, isUnsaved } = flushContextRef.current
+    if (!boardId || !boardName || isUnsaved) return
+    if (boardOwnerKitRef.current !== flushKitSlug) return
+    const state = useAppStore.getState()
+    const boardData = toBoardData(readStoreNodes(state), readStoreEdges(state))
+    const serialized = JSON.stringify(boardData)
+    if (serialized === lastSavedData.current) return
+    lastSavedData.current = serialized
+    boardsApi.update(boardId, { name: boardName, data: boardData }, flushKitSlug).catch(() => {})
+  }, [])
+
   // Prevent the board-load effect from clearing canvas when we just dropped a node
   const skipNextLoad = useRef(false)
+
+  // Flush pending saved-board edits if navigating away from /builder before debounce fires
+  useEffect(() => () => flushPendingSave(), [flushPendingSave])
 
   // ─── Initial Load (and reload when active Kit changes) ───
   useEffect(() => {
     let cancelled = false
     const targetKitSlug = kitSlug ?? null
 
-    // Immediately cancel any pending auto-save and clear previous Kit's canvas
-    if (autoSaveTimer.current) {
-      clearTimeout(autoSaveTimer.current)
-      autoSaveTimer.current = null
-    }
+    flushPendingSave()
     boardOwnerKitRef.current = undefined
+    boardSettledKitRef.current = undefined
+    localDraftsRef.current.clear()
     skipNextLoad.current = false
     lastSavedData.current = null
     setActiveBoard(null)
@@ -120,8 +163,7 @@ export default function BuilderPage() {
         boardOwnerKitRef.current = targetKitSlug
         setBoards(list)
         // Deep link support: /builder?board=<id> (e.g. from the Knowledge Graph)
-        const requested = searchParams.get('board')
-        const match = requested ? list.find((b) => b.id === requested) : undefined
+        const match = requestedBoardId ? list.find((b) => b.id === requestedBoardId) : undefined
         setActiveBoard((match ?? list[0]).id)
       } else {
         startLocalBoard()
@@ -138,22 +180,32 @@ export default function BuilderPage() {
   // ─── Load board data when activeBoard changes ───
   useEffect(() => {
     if (!activeBoard) return
+    const requestKitSlug = kitSlug ?? null
+    const markSettled = () => {
+      boardSettledKitRef.current = requestKitSlug
+      setBoardSettledSeq((n) => n + 1)
+    }
 
-    // Skip if flagged (e.g., after a save promotion that shouldn't trigger reload)
+    // Skip if flagged (e.g., after a save promotion or duplicate that shouldn't trigger reload)
     if (skipNextLoad.current) {
       skipNextLoad.current = false
+      markSettled()
       return
     }
 
-    // Local (unsaved) boards have no data on the server
+    // Local (unsaved) boards live in localDraftsRef until saved
     if (unsavedIds.has(activeBoard)) {
-      writeStoreGraph({ nodes: [], edges: [] })
+      const draft = localDraftsRef.current.get(activeBoard)
+      writeStoreGraph({
+        nodes: draft ? toFlowNodes(draft.nodes) : [],
+        edges: draft ? toFlowEdges(draft.edges, draft.nodes) : [],
+      })
       lastSavedData.current = null
+      markSettled()
       return
     }
 
     let cancelled = false
-    const requestKitSlug = kitSlug ?? null
     // Load from server (persisted board shape → React Flow shape)
     boardsApi.get<ServerBoardDetail | null>(activeBoard, requestKitSlug).then((board) => {
       if (cancelled) return
@@ -169,15 +221,53 @@ export default function BuilderPage() {
         writeStoreGraph({ nodes: [], edges: [] })
         lastSavedData.current = null
       }
+      markSettled()
     }).catch(() => {
       if (cancelled) return
       writeStoreGraph({ nodes: [], edges: [] })
       lastSavedData.current = null
+      markSettled()
     })
 
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBoard])
+
+  // ─── Consume queued calculator/canvas exports once board load settles ───
+  useEffect(() => {
+    const currentKit = kitSlug ?? null
+    if (boardSettledKitRef.current !== currentKit) return
+    if (!activeBoard || pendingCanvasExports.length === 0) return
+
+    const queued = consumeCanvasExports(currentKit)
+    if (queued.length === 0) return
+
+    const state = useAppStore.getState()
+    const existingNodes = readStoreNodes(state)
+    const existingIds = new Set(existingNodes.map((n) => n.id))
+    const toAppend = queued
+      .filter((n) => !existingIds.has(n.id))
+      .map((n, idx) => ({
+        ...n,
+        type: 'component' as const,
+        position: n.position ?? { x: 260, y: 140 + ((existingNodes.length + idx) % 6) * 60 },
+      })) as typeof existingNodes
+
+    if (toAppend.length > 0) {
+      const nextNodes = [...existingNodes, ...toAppend]
+      writeStoreGraph({ nodes: nextNodes })
+      if (unsavedIds.has(activeBoard)) {
+        localDraftsRef.current.set(activeBoard, toBoardData(nextNodes, readStoreEdges(state)))
+      }
+    }
+  }, [pendingCanvasExports, boardSettledSeq, activeBoard, kitSlug, unsavedIds, consumeCanvasExports])
+
+  // Keep current local unsaved board draft synced while user edits it
+  useEffect(() => {
+    if (!activeBoard || !unsavedIds.has(activeBoard)) return
+    if (boardSettledKitRef.current !== (kitSlug ?? null)) return
+    localDraftsRef.current.set(activeBoard, toBoardData(nodes, edges))
+  }, [nodes, edges, activeBoard, unsavedIds, kitSlug])
 
   // ─── Auto-save: debounced save when nodes or edges change ───
   // Compare and persist in the board shape, so selection/drag churn in
@@ -200,6 +290,7 @@ export default function BuilderPage() {
     const saveBoardName = currentBoard.name
 
     autoSaveTimer.current = setTimeout(async () => {
+      autoSaveTimer.current = null
       try {
         await boardsApi.update(
           saveBoardId,
@@ -215,19 +306,51 @@ export default function BuilderPage() {
     }, AUTO_SAVE_DELAY)
 
     return () => {
-      if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current)
+      if (autoSaveTimer.current) {
+        clearTimeout(autoSaveTimer.current)
+        autoSaveTimer.current = null
+      }
     }
   }, [nodes, edges, activeBoard, boards, unsavedIds, kitSlug])
 
   // ─── Board Management Handlers ───
 
+  const snapshotOrFlushActiveBoard = useCallback(() => {
+    if (!activeBoard) return
+    if (unsavedIds.has(activeBoard)) {
+      const state = useAppStore.getState()
+      localDraftsRef.current.set(activeBoard, toBoardData(readStoreNodes(state), readStoreEdges(state)))
+    } else {
+      flushPendingSave()
+    }
+  }, [activeBoard, unsavedIds, flushPendingSave])
+
+  const handleSelectBoard = useCallback((id: string) => {
+    if (id === activeBoard) return
+    snapshotOrFlushActiveBoard()
+    boardSettledKitRef.current = undefined
+    setActiveBoard(id)
+  }, [activeBoard, snapshotOrFlushActiveBoard])
+
+  // React to ?board=<id> deep link changes while already mounted
+  useEffect(() => {
+    if (!requestedBoardId || boards.length === 0) return
+    if (requestedBoardId === activeBoard) return
+    if (boards.some((b) => b.id === requestedBoardId)) {
+      handleSelectBoard(requestedBoardId)
+    }
+  }, [requestedBoardId, boards, activeBoard, handleSelectBoard])
+
   const handleNewBoard = useCallback(() => {
+    snapshotOrFlushActiveBoard()
     const newId = `local-${Date.now()}`
     const newBoard: BoardTabItem = { id: newId, name: `Board ${boards.length + 1}` }
+    localDraftsRef.current.set(newId, { nodes: [], edges: [] })
+    boardSettledKitRef.current = undefined
     setBoards((prev) => [...prev, newBoard])
     setUnsavedIds((prev) => new Set([...prev, newId]))
     setActiveBoard(newId)
-  }, [boards.length])
+  }, [boards.length, snapshotOrFlushActiveBoard])
 
   const ensureSavedBoard = useCallback(async ({ silent = false }: { silent?: boolean } = {}): Promise<string | null> => {
     if (!activeBoard) return null
@@ -245,6 +368,7 @@ export default function BuilderPage() {
       if (currentKitSlugRef.current !== saveKitSlug) {
         return saved.id
       }
+      localDraftsRef.current.delete(targetBoardId)
       setBoards((prev) =>
         prev.map((b) => (b.id === targetBoardId ? { ...b, id: saved.id, name: saved.name } : b))
       )
@@ -311,6 +435,7 @@ export default function BuilderPage() {
     }
 
     // Remove from local state
+    localDraftsRef.current.delete(id)
     setBoards((prev) => prev.filter((b) => b.id !== id))
     setUnsavedIds((prev) => {
       const next = new Set(prev)
@@ -322,6 +447,7 @@ export default function BuilderPage() {
     if (id === activeBoard) {
       const remaining = boards.filter((b) => b.id !== id)
       if (remaining[0]) {
+        boardSettledKitRef.current = undefined
         setActiveBoard(remaining[0].id)
       }
     }
@@ -329,12 +455,43 @@ export default function BuilderPage() {
     addToast({ type: 'success', message: 'Board deleted' })
   }, [boards, activeBoard, unsavedIds, addToast])
 
-  const handleDuplicateBoard = useCallback((id: string) => {
+  const handleDuplicateBoard = useCallback(async (id: string) => {
     const source = boards.find((b) => b.id === id)
     if (!source) return
 
+    snapshotOrFlushActiveBoard()
+    const requestKitSlug = kitSlug ?? null
+    let sourceData: PersistedBoardData
+
+    if (id === activeBoard) {
+      const state = useAppStore.getState()
+      sourceData = toBoardData(readStoreNodes(state), readStoreEdges(state))
+    } else if (unsavedIds.has(id)) {
+      sourceData = localDraftsRef.current.get(id) ?? { nodes: [], edges: [] }
+    } else {
+      try {
+        const board = await boardsApi.get<ServerBoardDetail | null>(id, requestKitSlug)
+        if (currentKitSlugRef.current !== requestKitSlug) return
+        sourceData = {
+          nodes: board?.data?.nodes || [],
+          edges: board?.data?.edges || [],
+        }
+      } catch {
+        addToast({ type: 'error', message: 'Failed to duplicate board' })
+        return
+      }
+    }
+
+    const clonedData: PersistedBoardData = {
+      nodes: sourceData.nodes.map((n) => ({ ...n })),
+      edges: sourceData.edges.map((e) => ({ ...e })),
+    }
     const newId = `local-${Date.now()}`
     const newBoard: BoardTabItem = { id: newId, name: `${source.name} (copy)` }
+
+    localDraftsRef.current.set(newId, clonedData)
+    skipNextLoad.current = true
+    lastSavedData.current = null
     setBoards((prev) => {
       const idx = prev.findIndex((b) => b.id === id)
       const next = [...prev]
@@ -342,21 +499,14 @@ export default function BuilderPage() {
       return next
     })
     setUnsavedIds((prev) => new Set([...prev, newId]))
-
-    // If duplicating the active board, copy nodes/edges too
-    if (id === activeBoard) {
-      const clonedNodes = [...nodes]
-      const clonedEdges = [...edges]
-      setActiveBoard(newId)
-      setTimeout(() => {
-        writeStoreGraph({ nodes: clonedNodes, edges: clonedEdges })
-      }, 0)
-    } else {
-      setActiveBoard(newId)
-    }
+    writeStoreGraph({
+      nodes: toFlowNodes(clonedData.nodes),
+      edges: toFlowEdges(clonedData.edges, clonedData.nodes),
+    })
+    setActiveBoard(newId)
 
     addToast({ type: 'success', message: `Duplicated "${source.name}"` })
-  }, [boards, activeBoard, nodes, edges, addToast])
+  }, [boards, activeBoard, unsavedIds, kitSlug, snapshotOrFlushActiveBoard, addToast])
 
   const handleReorderBoards = useCallback(async (reorderedBoards: BoardTabItem[]) => {
     setBoards(reorderedBoards)
@@ -400,23 +550,66 @@ export default function BuilderPage() {
     addToast({ type: 'success', message: `Loaded "${template.name}" template` })
   }
 
-  // Export board as PNG image (draws from the persisted board shape)
+  // Export board as PNG image (fits all nodes/edges, draws edge arrows/labels & category colors)
   const handleExportImage = useCallback(() => {
     const canvasEl = document.getElementById('builder-canvas')
     if (!canvasEl) return
 
     try {
       const { nodes: boardNodes, edges: boardEdges } = toBoardData(nodes, edges)
-      const rect = canvasEl.getBoundingClientRect()
       const canvas2d = document.createElement('canvas')
+      const nodeW = 160
+      const nodeH = 52
+      const pad = 48
+
+      let minX = 0
+      let minY = 0
+      let exportW = 640
+      let exportH = 400
+      if (boardNodes.length > 0) {
+        minX = Math.min(...boardNodes.map((n) => n.x || 0))
+        minY = Math.min(...boardNodes.map((n) => n.y || 0))
+        const maxX = Math.max(...boardNodes.map((n) => (n.x || 0) + nodeW))
+        const maxY = Math.max(...boardNodes.map((n) => (n.y || 0) + nodeH))
+        exportW = Math.max(480, maxX - minX + pad * 2)
+        exportH = Math.max(320, maxY - minY + pad * 2)
+      } else {
+        const rect = canvasEl.getBoundingClientRect()
+        if (rect.width > 0) exportW = rect.width
+        if (rect.height > 0) exportH = rect.height
+      }
+      const offsetX = boardNodes.length > 0 ? pad - minX : 0
+      const offsetY = boardNodes.length > 0 ? pad - minY : 0
+
       const scale = 2
-      canvas2d.width = rect.width * scale
-      canvas2d.height = rect.height * scale
+      canvas2d.width = exportW * scale
+      canvas2d.height = exportH * scale
       const ctx = canvas2d.getContext('2d')
       if (!ctx) return
 
+      const rootStyle = typeof getComputedStyle === 'function'
+        ? getComputedStyle(document.documentElement)
+        : null
+      const token = (name: string, fallback: string) =>
+        rootStyle?.getPropertyValue(name).trim() || fallback
       const isDark = document.documentElement.getAttribute('data-theme') !== 'light'
-      ctx.fillStyle = isDark ? '#191816' : '#f5f2ea'
+      const bgSurface = token('--color-surface', isDark ? '#191816' : '#f5f2ea')
+      const cardFill = token('--color-surface-container', isDark ? '#22211e' : '#fcfaf5')
+      const cardBorder = token('--color-outline-variant', isDark ? '#38352f' : '#cfc8b9')
+      const inkPrimary = token('--color-on-surface', isDark ? '#ebe7e0' : '#1e1c19')
+      const edgeStroke = token('--color-outline', isDark ? '#857f74' : '#6e685e')
+      const inkLabel = token('--color-on-surface-variant', isDark ? '#b5afa4' : '#4f4a42')
+
+      const drawRoundedRect = (x: number, y: number, w: number, h: number, r: number | number[]) => {
+        ctx.beginPath()
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(x, y, w, h, r)
+        } else {
+          ctx.rect(x, y, w, h)
+        }
+      }
+
+      ctx.fillStyle = bgSurface
       ctx.fillRect(0, 0, canvas2d.width, canvas2d.height)
 
       // Draw dot grid
@@ -431,48 +624,102 @@ export default function BuilderPage() {
 
       ctx.scale(scale, scale)
 
-      boardNodes.forEach((node) => {
-        const x = node.x || 0
-        const y = node.y || 0
-        const w = 140
-        const h = 52
-
-        ctx.fillStyle = isDark ? '#22211e' : '#fcfaf5'
-        ctx.strokeStyle = isDark ? '#38352f' : '#d8d2c5'
-        ctx.lineWidth = 1.5
-        ctx.beginPath()
-        ctx.roundRect(x, y, w, h, 8)
-        ctx.fill()
-        ctx.stroke()
-
-        ctx.fillStyle = isDark ? '#857f74' : '#6e685e'
-        ctx.beginPath()
-        ctx.roundRect(x, y, 4, h, [4, 0, 0, 4])
-        ctx.fill()
-
-        ctx.fillStyle = isDark ? '#ebe7e0' : '#1e1c19'
-        ctx.font = '12px Inter, sans-serif'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(node.name || 'Node', x + 14, y + h / 2)
-      })
-
+      // Draw edges before nodes so cards layer cleanly on top
       boardEdges.forEach((edge) => {
         const fromNode = boardNodes.find((n) => n.id === edge.from)
         const toNode = boardNodes.find((n) => n.id === edge.to)
         if (!fromNode || !toNode) return
 
-        const fromX = (fromNode.x || 0) + 70
-        const fromY = (fromNode.y || 0) + 52
-        const toX = (toNode.x || 0) + 70
-        const toY = toNode.y || 0
+        const fx = (fromNode.x || 0) + offsetX
+        const fy = (fromNode.y || 0) + offsetY
+        const tx = (toNode.x || 0) + offsetX
+        const ty = (toNode.y || 0) + offsetY
+        const dx = tx - fx
+        const dy = ty - fy
 
-        ctx.strokeStyle = isDark ? '#6e685e' : '#857f74'
+        let fromX = fx + nodeW / 2
+        let fromY = fy + nodeH
+        let toX = tx + nodeW / 2
+        let toY = ty
+        let cp1X = fromX
+        let cp1Y = (fromY + toY) / 2
+        let cp2X = toX
+        let cp2Y = (fromY + toY) / 2
+
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          fromX = dx >= 0 ? fx + nodeW : fx
+          fromY = fy + nodeH / 2
+          toX = dx >= 0 ? tx : tx + nodeW
+          toY = ty + nodeH / 2
+          cp1X = (fromX + toX) / 2
+          cp1Y = fromY
+          cp2X = (fromX + toX) / 2
+          cp2Y = toY
+        } else if (dy < 0) {
+          fromY = fy
+          toY = ty + nodeH
+          cp1Y = (fromY + toY) / 2
+          cp2Y = (fromY + toY) / 2
+        }
+
+        ctx.strokeStyle = edgeStroke
         ctx.lineWidth = 1.5
         ctx.beginPath()
         ctx.moveTo(fromX, fromY)
-        const midY = (fromY + toY) / 2
-        ctx.bezierCurveTo(fromX, midY, toX, midY, toX, toY)
+        ctx.bezierCurveTo(cp1X, cp1Y, cp2X, cp2Y, toX, toY)
         ctx.stroke()
+
+        // Arrowhead at target
+        const angle = Math.atan2(toY - cp2Y, toX - cp2X)
+        const arrowLen = 7
+        ctx.fillStyle = edgeStroke
+        ctx.beginPath()
+        ctx.moveTo(toX, toY)
+        ctx.lineTo(toX - arrowLen * Math.cos(angle - Math.PI / 6), toY - arrowLen * Math.sin(angle - Math.PI / 6))
+        ctx.lineTo(toX - arrowLen * Math.cos(angle + Math.PI / 6), toY - arrowLen * Math.sin(angle + Math.PI / 6))
+        ctx.closePath()
+        ctx.fill()
+
+        if (edge.label) {
+          const midX = (fromX + 3 * cp1X + 3 * cp2X + toX) / 8
+          const midY = (fromY + 3 * cp1Y + 3 * cp2Y + toY) / 8
+          ctx.font = '10px Inter, sans-serif'
+          const measured = typeof ctx.measureText === 'function' ? ctx.measureText(edge.label).width : edge.label.length * 6
+          const pillW = measured + 12
+          const pillH = 18
+          ctx.fillStyle = cardFill
+          ctx.strokeStyle = cardBorder
+          ctx.lineWidth = 1
+          drawRoundedRect(midX - pillW / 2, midY - pillH / 2, pillW, pillH, 4)
+          ctx.fill()
+          ctx.stroke()
+          ctx.fillStyle = inkLabel
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(edge.label, midX, midY)
+          ctx.textAlign = 'left'
+        }
+      })
+
+      boardNodes.forEach((node) => {
+        const x = (node.x || 0) + offsetX
+        const y = (node.y || 0) + offsetY
+
+        ctx.fillStyle = cardFill
+        ctx.strokeStyle = cardBorder
+        ctx.lineWidth = 1.5
+        drawRoundedRect(x, y, nodeW, nodeH, 8)
+        ctx.fill()
+        ctx.stroke()
+
+        ctx.fillStyle = categoryColor(node.category, node.color)
+        drawRoundedRect(x, y, 4, nodeH, [4, 0, 0, 4])
+        ctx.fill()
+
+        ctx.fillStyle = inkPrimary
+        ctx.font = '12px Inter, sans-serif'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(node.name || 'Node', x + 14, y + nodeH / 2, nodeW - 22)
       })
 
       canvas2d.toBlob((blob) => {
@@ -482,7 +729,7 @@ export default function BuilderPage() {
         a.href = url
         a.download = `${boards.find((b) => b.id === activeBoard)?.name || 'board'}.png`
         a.click()
-        URL.revokeObjectURL(url)
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
         addToast({ type: 'success', message: 'Board exported as image' })
       })
     } catch {
@@ -502,7 +749,7 @@ export default function BuilderPage() {
           boards={boards}
           activeId={activeBoard}
           unsavedIds={unsavedIds}
-          onSelect={setActiveBoard}
+          onSelect={handleSelectBoard}
           onNew={handleNewBoard}
           onRename={handleRenameBoard}
           onDelete={handleDeleteBoard}
@@ -521,19 +768,11 @@ export default function BuilderPage() {
           <div className="builder-toolbar-group">
             {protocolOptions.length > 0 && (
               <select
+                className="builder-protocol-select"
                 aria-label={isConceptMode ? 'Linking phrase' : 'Edge protocol'}
                 value={activeEdgeLabel}
                 onChange={(e) => setActiveEdgeLabel(e.target.value)}
                 title={isConceptMode ? 'Default linking phrase for new propositions' : 'Default protocol label for new edges'}
-                style={{
-                  fontSize: 'var(--text-xs)',
-                  padding: '5px 10px',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--color-border)',
-                  background: 'var(--color-bg-secondary)',
-                  color: 'var(--color-text-primary)',
-                  cursor: 'pointer',
-                }}
               >
                 <option value="">
                   {isConceptMode ? 'No linking phrase' : 'Protocol (optional)'}
@@ -546,28 +785,15 @@ export default function BuilderPage() {
               </select>
             )}
             <button
-              className="btn btn-ghost btn-sm"
+              className="btn btn-ghost btn-sm relative"
               onClick={() => setShowAuditModal(true)}
               title={isConceptMode ? 'Audit Concept Map & Run AI Critique' : 'Audit Architecture (Linter & AI Critique)'}
               id="builder-audit-btn"
-              style={{ position: 'relative' }}
             >
               <ShieldCheck size={14} />
               Audit
               {auditReport.stats.criticalCount > 0 && (
-                <span style={{
-                  position: 'absolute',
-                  top: -3,
-                  right: -3,
-                  background: 'var(--color-error)',
-                  color: 'var(--color-on-error, #2b0906)',
-                  fontSize: '9px',
-                  fontWeight: 800,
-                  fontVariantNumeric: 'tabular-nums',
-                  borderRadius: 'var(--radius-full)',
-                  padding: '1px 5px',
-                  lineHeight: '12px',
-                }}>
+                <span className="builder-audit-badge">
                   {auditReport.stats.criticalCount}
                 </span>
               )}

@@ -149,31 +149,11 @@ function CodeCopyButton({ text }: { text: string }) {
       type="button"
       onClick={(e) => void handleCopy(e)}
       title={copied ? 'Copied!' : 'Copy code'}
+      aria-label={copied ? 'Copied code' : 'Copy code'}
       className="code-copy-btn"
-      style={{
-        position: 'absolute',
-        top: '8px',
-        right: '8px',
-        background: 'rgba(255, 255, 255, 0.1)',
-        border: 'none',
-        borderRadius: '4px',
-        padding: '4px',
-        color: 'var(--color-text-secondary, #ccc)',
-        cursor: 'pointer',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        transition: 'background 0.2s',
-      }}
-      onMouseEnter={(e) => {
-        e.currentTarget.style.background = 'rgba(255, 255, 255, 0.2)'
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.background = 'rgba(255, 255, 255, 0.1)'
-      }}
     >
       {copied ? (
-        <Check size={14} style={{ color: 'var(--color-success, #22c55e)' }} />
+        <Check size={14} className="code-copy-btn-check" />
       ) : (
         <Copy size={14} />
       )}
@@ -195,7 +175,7 @@ const BASE_COMPONENTS: Components = {
     }
 
     return (
-      <div className="code-block-wrapper" style={{ position: 'relative', margin: '1em 0' }}>
+      <div className="code-block-wrapper">
         <pre tabIndex={0} style={{ margin: 0, padding: 0 }} {...rest}>
           {children}
         </pre>
@@ -217,7 +197,7 @@ const BASE_COMPONENTS: Components = {
 
     if (match) {
       return (
-        <div style={{ position: 'relative', margin: '1em 0' }}>
+        <div className="code-block-wrapper">
           <CodeCopyButton text={codeString} />
           <div data-testid="markdown-code">
             <SyntaxHighlighter
@@ -229,7 +209,7 @@ const BASE_COMPONENTS: Components = {
               aria-label={`${lang} code snippet`}
               customStyle={{
                 margin: 0,
-                borderRadius: 'var(--radius-md, 8px)',
+                borderRadius: 'var(--radius-md)',
                 padding: '1em',
                 fontSize: '0.9em',
                 maxWidth: '100%',
@@ -246,15 +226,8 @@ const BASE_COMPONENTS: Components = {
     return (
       <code
         data-testid="markdown-code"
-        className={codeClassName}
+        className={`markdown-inline-code${codeClassName ? ` ${codeClassName}` : ''}`}
         {...rest}
-        style={{
-          background: 'var(--color-bg-tertiary, rgba(0,0,0,0.05))',
-          padding: '0.2em 0.4em',
-          borderRadius: '3px',
-          fontSize: '0.85em',
-          fontFamily: 'monospace',
-        }}
       >
         {children}
       </code>
@@ -294,18 +267,7 @@ const BASE_COMPONENTS: Components = {
           target="_blank"
           rel="noopener noreferrer"
           data-testid="external-image-link"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px',
-            padding: '2px 8px',
-            borderRadius: '6px',
-            border: '1px solid var(--color-border)',
-            background: 'var(--color-bg-tertiary)',
-            color: 'var(--color-accent)',
-            fontSize: '0.85em',
-            textDecoration: 'underline',
-          }}
+          className="markdown-external-img"
         >
           <ImageIcon size={13} aria-hidden="true" />
           <span>{alt ? `External image: ${alt}` : 'External image'}</span>

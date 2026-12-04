@@ -124,11 +124,11 @@ export default function TemplateGallery({ onSelect, onClose }: TemplateGalleryPr
       : templates.filter((t) => t.category === effectiveCategory)
 
   return (
-    <div className="template-gallery" id="template-gallery">
+    <div className="template-gallery" id="template-gallery" role="dialog" aria-label="Canvas templates">
       <div className="template-gallery-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-          <Layout size={16} style={{ color: 'var(--color-accent)' }} />
-          <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)' }}>Templates</span>
+        <div className="flex items-center gap-2">
+          <Layout size={16} className="text-primary" />
+          <span className="text-sm font-semibold">Templates</span>
         </div>
         <button
           className="btn btn-ghost btn-icon"

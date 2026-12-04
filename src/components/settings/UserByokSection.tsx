@@ -6,6 +6,7 @@ import type {
   WebSearchEngine,
 } from "../../../shared/platform/aiSettings.ts";
 import useAppStore from "../../stores/appStore";
+import { configApi } from "../../utils/api";
 import {
   userAiSettingsApi,
   type UserAiSettingsResponse,
@@ -36,14 +37,44 @@ export function UserByokSection() {
   const [epUrl, setEpUrl] = useState("");
   const [epKey, setEpKey] = useState("");
   const [addingEndpoint, setAddingEndpoint] = useState(false);
+  const [testingEndpoint, setTestingEndpoint] = useState(false);
 
-  const loadByok = useCallback(async () => {
-    if (!isResolved || !authRequired || !user) return;
+  const syncGlobalAiState = useCallback(
+    async (nextSettings?: UserAiSettingsResponse | null) => {
+      const store = useAppStore.getState();
+      const hasPersonal = Boolean(
+        nextSettings &&
+          (Object.values(nextSettings.providerKeysConfigured).some(Boolean) ||
+            nextSettings.customEndpoints.length > 0),
+      );
+      if (hasPersonal) {
+        store.setApiKeysConfigured({}, true);
+      }
+      try {
+        const cfg = await configApi.get();
+        const keys = cfg.api_keys_configured ?? {};
+        const anyConfigured =
+          Boolean(cfg.api_key_configured) ||
+          Object.values(keys).some(Boolean) ||
+          hasPersonal;
+        store.setApiKeysConfigured(keys, anyConfigured);
+      } catch {
+        // Ignore if /api/config is mocked out or unavailable
+      }
+      await store.fetchAvailableModels().catch(() => {});
+    },
+    [],
+  );
+
+  const loadByok = useCallback(async (): Promise<UserAiSettingsResponse | null> => {
+    if (!isResolved || !authRequired || !user) return null;
     try {
       const res = await userAiSettingsApi.get();
       setSettings(res);
+      return res;
     } catch {
       // Offline or unmocked test environment
+      return null;
     }
   }, [isResolved, authRequired, user]);
 
@@ -61,6 +92,7 @@ export function UserByokSection() {
       const res = await userAiSettingsApi.testAndSaveKey(providerId, raw);
       setSettings(res.settings);
       setKeyInputs((prev) => ({ ...prev, [providerId]: "" }));
+      await syncGlobalAiState(res.settings);
       addToast({
         type: "success",
         message: `Personal ${label} key verified and encrypted`,
@@ -82,6 +114,7 @@ export function UserByokSection() {
         providerKeys: { [providerId]: "" },
       });
       setSettings(updated);
+      await syncGlobalAiState(updated);
       addToast({
         type: "info",
         message: `Personal ${label} key cleared`,
@@ -91,6 +124,36 @@ export function UserByokSection() {
         type: "error",
         message: err instanceof Error ? err.message : "Could not clear key",
       });
+    }
+  };
+
+  const handleTestEndpoint = async () => {
+    if (!epUrl.trim() || testingEndpoint) return;
+    setTestingEndpoint(true);
+    try {
+      const res = await userAiSettingsApi.testEndpoint(
+        epUrl.trim(),
+        epKey.trim() || undefined,
+      );
+      if (res.ok) {
+        addToast({
+          type: "success",
+          message: `Connected (${res.modelCount ?? 0} models found)`,
+        });
+      } else {
+        addToast({
+          type: "error",
+          message: res.message || "Could not reach custom endpoint",
+        });
+      }
+    } catch (err) {
+      addToast({
+        type: "error",
+        message:
+          err instanceof Error ? err.message : "Could not reach custom endpoint",
+      });
+    } finally {
+      setTestingEndpoint(false);
     }
   };
 
@@ -107,7 +170,8 @@ export function UserByokSection() {
       setEpName("");
       setEpUrl("");
       setEpKey("");
-      await loadByok();
+      const latest = await loadByok();
+      await syncGlobalAiState(latest);
       addToast({ type: "success", message: "Personal endpoint added" });
     } catch (err) {
       addToast({
@@ -123,7 +187,8 @@ export function UserByokSection() {
   const handleRemoveEndpoint = async (id: string) => {
     try {
       await userAiSettingsApi.deleteEndpoint(id);
-      await loadByok();
+      const latest = await loadByok();
+      await syncGlobalAiState(latest);
       addToast({ type: "info", message: "Personal endpoint removed" });
     } catch (err) {
       addToast({
@@ -312,6 +377,14 @@ export function UserByokSection() {
                 value={epKey}
                 onChange={(e) => setEpKey(e.target.value)}
               />
+              <button
+                type="button"
+                className="btn btn-secondary shrink-0"
+                disabled={!epUrl.trim() || testingEndpoint}
+                onClick={() => void handleTestEndpoint()}
+              >
+                {testingEndpoint ? "Testing..." : "Test"}
+              </button>
               <button
                 type="submit"
                 className="btn btn-secondary shrink-0"

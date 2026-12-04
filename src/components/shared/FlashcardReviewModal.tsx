@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useId } from 'react'
 import type { CSSProperties, FormEvent, ReactNode } from 'react'
 import { X, Edit3, Trash2, Save, Layers, Loader2, AlertTriangle, ArrowRightLeft } from 'lucide-react'
 import { decksApi, flashcardsApi, chatApi } from '../../utils/api'
@@ -21,9 +21,26 @@ export interface FlashcardReviewModalProps {
   onSaved?: (createdCardIds: string[]) => void
 }
 
+interface CardDraftEntry {
+  draftId: string
+  card: GeneratedFlashcardDraft
+}
+
+interface ReverseDraftEntry {
+  draftId: string
+  sourceDraftId?: string
+  card: ReverseCardDraft
+}
+
 interface SectionCardGroup {
   sectionName: string | null
-  cards: Array<{ card: GeneratedFlashcardDraft; index: number }>
+  cards: CardDraftEntry[]
+}
+
+let draftSeq = 0
+function nextDraftId(prefix: string): string {
+  draftSeq += 1
+  return `${prefix}-${draftSeq}`
 }
 
 const CAPTION_LABEL_STYLE: CSSProperties = {
@@ -78,6 +95,7 @@ function CardEditForm({
   onSave: () => void
   onCancel: () => void
 }) {
+  const baseId = useId()
   const onCmdEnter = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault()
@@ -88,12 +106,13 @@ function CardEditForm({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
       {[
-        { label: 'Front', value: front, onChange: onFrontChange },
-        { label: 'Back', value: back, onChange: onBackChange },
+        { id: `${baseId}-front`, label: 'Front', value: front, onChange: onFrontChange },
+        { id: `${baseId}-back`, label: 'Back', value: back, onChange: onBackChange },
       ].map((f) => (
-        <div key={f.label}>
-          <label style={EDIT_LABEL_STYLE}>{f.label}</label>
+        <div key={f.id}>
+          <label htmlFor={f.id} style={EDIT_LABEL_STYLE}>{f.label}</label>
           <textarea
+            id={f.id}
             ref={autoGrow}
             value={f.value}
             onChange={(e) => f.onChange(e.target.value)}
@@ -104,10 +123,10 @@ function CardEditForm({
         </div>
       ))}
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--space-2)' }}>
-        <button className="btn btn-ghost btn-sm" onClick={onCancel}>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel}>
           Cancel
         </button>
-        <button className="btn btn-primary btn-sm" onClick={onSave}>
+        <button type="button" className="btn btn-primary btn-sm" onClick={onSave}>
           Save Edits
         </button>
       </div>
@@ -237,28 +256,35 @@ export default function FlashcardReviewModal({
 }: FlashcardReviewModalProps) {
   const addToast = useAppStore((s) => s.addToast)
   const selectedModel = useAppStore((s) => s.model)
-  const [cards, setCards] = useState<GeneratedFlashcardDraft[]>([])
+  const titleId = useId()
+  const [entries, setEntries] = useState<CardDraftEntry[]>([])
   const [isSaving, setIsSaving] = useState(false)
-  const [editingIndex, setEditingIndex] = useState<number | null>(null)
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null)
   const [editFront, setEditFront] = useState('')
   const [editBack, setEditBack] = useState('')
 
-  const [duplicateMap, setDuplicateMap] = useState<Record<number, DuplicateMatchItem>>({})
-  const [excludedIndexes, setExcludedIndexes] = useState<Set<number>>(new Set())
+  const [duplicateMap, setDuplicateMap] = useState<Record<string, DuplicateMatchItem>>({})
+  const [excludedIds, setExcludedIds] = useState<Set<string>>(new Set())
   const [isCheckingDupes, setIsCheckingDupes] = useState(false)
 
   const [reverseEnabled, setReverseEnabled] = useState(false)
   const [isGeneratingReverse, setIsGeneratingReverse] = useState(false)
-  const [reverseCards, setReverseCards] = useState<ReverseCardDraft[]>([])
+  const [reverseEntries, setReverseEntries] = useState<ReverseDraftEntry[]>([])
 
-  const [editingReverseIndex, setEditingReverseIndex] = useState<number | null>(null)
+  const [editingReverseDraftId, setEditingReverseDraftId] = useState<string | null>(null)
   const [editReverseFront, setEditReverseFront] = useState('')
   const [editReverseBack, setEditReverseBack] = useState('')
-  const [generatingReverseIndexes, setGeneratingReverseIndexes] = useState<Set<number>>(new Set())
-  const [expandedDuplicateIndexes, setExpandedDuplicateIndexes] = useState<Set<number>>(new Set())
+  const [generatingReverseIds, setGeneratingReverseIds] = useState<Set<string>>(new Set())
+  const [expandedDuplicateIds, setExpandedDuplicateIds] = useState<Set<string>>(new Set())
 
   useEffect(() => {
+    if (!open) return
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSaving) {
+        e.preventDefault()
+        onClose()
+        return
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         const target = e.target as HTMLElement | null
         if (target?.tagName?.toLowerCase() === 'textarea') return
@@ -267,26 +293,27 @@ export default function FlashcardReviewModal({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [])
+  }, [open, isSaving, onClose])
 
   useEffect(() => {
-    if (open && initialCards) {
-      setCards(initialCards)
-      setDuplicateMap({})
-      setExcludedIndexes(new Set())
-      setReverseEnabled(false)
-      setReverseCards([])
-      setEditingIndex(null)
-      setEditingReverseIndex(null)
-      setGeneratingReverseIndexes(new Set())
-      setExpandedDuplicateIndexes(new Set())
-    }
-  }, [open, initialCards])
+    if (!open || !initialCards) return
 
-  // Run duplicate check when cards are loaded and a deck exists for this topic
-  useEffect(() => {
+    const seededEntries: CardDraftEntry[] = initialCards.map((card) => ({
+      draftId: nextDraftId('draft'),
+      card,
+    }))
+    setEntries(seededEntries)
+    setDuplicateMap({})
+    setExcludedIds(new Set())
+    setReverseEnabled(false)
+    setReverseEntries([])
+    setEditingDraftId(null)
+    setEditingReverseDraftId(null)
+    setGeneratingReverseIds(new Set())
+    setExpandedDuplicateIds(new Set())
+
     const trimmedTopic = topicName?.trim()
-    if (!open || !initialCards || initialCards.length === 0 || !trimmedTopic) return
+    if (seededEntries.length === 0 || !trimmedTopic) return
 
     let cancelled = false
 
@@ -300,25 +327,29 @@ export default function FlashcardReviewModal({
 
         startedCheck = true
         setIsCheckingDupes(true)
-        const cardsToCheck = initialCards.map((c) => ({ front: c.front, back: c.back }))
+        const cardsToCheck = seededEntries.map((entry) => ({
+          front: entry.card.front,
+          back: entry.card.back,
+        }))
         const result = await flashcardsApi.checkDuplicates(deck.id, cardsToCheck)
         if (cancelled) return
 
         if (result?.results) {
-          const newDupeMap: Record<number, DuplicateMatchItem> = {}
-          const newExcluded = new Set<number>()
+          const newDupeMap: Record<string, DuplicateMatchItem> = {}
+          const newExcluded = new Set<string>()
           result.results.forEach((r, i) => {
-            if (r.isDuplicate) {
-              newDupeMap[i] = {
+            const targetId = seededEntries[i]?.draftId
+            if (r.isDuplicate && targetId) {
+              newDupeMap[targetId] = {
                 isDuplicate: true,
                 duplicateOf: r.duplicateOf,
                 similarity: r.similarity,
               }
-              newExcluded.add(i)
+              newExcluded.add(targetId)
             }
           })
           setDuplicateMap(newDupeMap)
-          setExcludedIndexes(newExcluded)
+          setExcludedIds(newExcluded)
         }
       } catch {
         // Silently fail — duplicate check is best-effort
@@ -339,35 +370,33 @@ export default function FlashcardReviewModal({
 
   if (!open) return null
 
-  const removeCard = (index: number) => {
-    setCards((prev) => prev.filter((_, i) => i !== index))
+  const removeCard = (draftId: string) => {
+    setEntries((prev) => prev.filter((e) => e.draftId !== draftId))
     setDuplicateMap((prev) => {
-      const next: Record<number, DuplicateMatchItem> = {}
-      for (const [k, v] of Object.entries(prev)) {
-        const ki = Number(k)
-        if (ki < index) next[ki] = v
-        else if (ki > index) next[ki - 1] = v
-      }
+      if (!(draftId in prev)) return prev
+      const next = { ...prev }
+      delete next[draftId]
       return next
     })
-    setExcludedIndexes((prev) => {
-      const next = new Set<number>()
-      for (const ki of prev) {
-        if (ki < index) next.add(ki)
-        else if (ki > index) next.add(ki - 1)
-      }
-      return next
-    })
+    for (const setter of [setExcludedIds, setExpandedDuplicateIds, setGeneratingReverseIds]) {
+      setter((prev) => {
+        if (!prev.has(draftId)) return prev
+        const next = new Set(prev)
+        next.delete(draftId)
+        return next
+      })
+    }
+    if (editingDraftId === draftId) setEditingDraftId(null)
   }
 
-  const toggleSet = (
-    setter: React.Dispatch<React.SetStateAction<Set<number>>>,
-    idx: number,
+  const toggleIdSet = (
+    setter: React.Dispatch<React.SetStateAction<Set<string>>>,
+    draftId: string,
   ) => {
     setter((prev) => {
       const next = new Set(prev)
-      if (next.has(idx)) next.delete(idx)
-      else next.add(idx)
+      if (next.has(draftId)) next.delete(draftId)
+      else next.add(draftId)
       return next
     })
   }
@@ -385,56 +414,54 @@ export default function FlashcardReviewModal({
     sourceTopicId: src?.sourceTopicId || topicId || null,
   })
 
-  const startEdit = (index: number, card: GeneratedFlashcardDraft) => {
-    setEditingIndex(index)
-    setEditFront(card.front)
-    setEditBack(card.back)
+  const startEdit = (entry: CardDraftEntry) => {
+    setEditingDraftId(entry.draftId)
+    setEditFront(entry.card.front)
+    setEditBack(entry.card.back)
   }
 
   const saveEdit = () => {
-    if (editingIndex !== null) {
-      setCards((prev) =>
-        prev.map((c, idx) =>
-          idx === editingIndex ? { ...c, front: editFront, back: editBack } : c,
-        ),
-      )
-      setEditingIndex(null)
-    }
+    if (!editingDraftId) return
+    setEntries((prev) =>
+      prev.map((entry) =>
+        entry.draftId === editingDraftId
+          ? { ...entry, card: { ...entry.card, front: editFront, back: editBack } }
+          : entry,
+      ),
+    )
+    setEditingDraftId(null)
   }
 
-  const startEditReverse = (index: number, card: ReverseCardDraft) => {
-    setEditingReverseIndex(index)
-    setEditReverseFront(card.front)
-    setEditReverseBack(card.back)
+  const startEditReverse = (entry: ReverseDraftEntry) => {
+    setEditingReverseDraftId(entry.draftId)
+    setEditReverseFront(entry.card.front)
+    setEditReverseBack(entry.card.back)
   }
 
   const saveEditReverse = () => {
-    if (editingReverseIndex !== null) {
-      setReverseCards((prev) =>
-        prev.map((c, idx) =>
-          idx === editingReverseIndex
-            ? { ...c, front: editReverseFront, back: editReverseBack }
-            : c,
-        ),
-      )
-      setEditingReverseIndex(null)
-    }
+    if (!editingReverseDraftId) return
+    setReverseEntries((prev) =>
+      prev.map((entry) =>
+        entry.draftId === editingReverseDraftId
+          ? { ...entry, card: { ...entry.card, front: editReverseFront, back: editReverseBack } }
+          : entry,
+      ),
+    )
+    setEditingReverseDraftId(null)
   }
 
-  const handleGenerateSingleReverse = async (
-    originalIndex: number,
-    card: GeneratedFlashcardDraft,
-  ) => {
-    setGeneratingReverseIndexes((prev) => new Set(prev).add(originalIndex))
+  const handleGenerateSingleReverse = async (entry: CardDraftEntry, index: number) => {
+    setGeneratingReverseIds((prev) => new Set(prev).add(entry.draftId))
     try {
       const res = await chatApi.generateReverseCards({
-        cards: [{ front: card.front, back: card.back }],
+        cards: [{ front: entry.card.front, back: entry.card.back }],
         model: selectedModel,
       })
       if (res?.reverseCards?.length > 0) {
-        setReverseCards((prev) => [
+        const enriched = enrichReverse(res.reverseCards[0], entry.card, index)
+        setReverseEntries((prev) => [
           ...prev,
-          enrichReverse(res.reverseCards[0], card, originalIndex),
+          { draftId: nextDraftId('rev'), sourceDraftId: entry.draftId, card: enriched },
         ])
         addToast({ type: 'success', message: 'Generated reverse card' })
       }
@@ -444,39 +471,50 @@ export default function FlashcardReviewModal({
         message: err instanceof Error ? err.message : 'Failed to generate reverse card',
       })
     } finally {
-      setGeneratingReverseIndexes((prev) => {
+      setGeneratingReverseIds((prev) => {
         const next = new Set(prev)
-        next.delete(originalIndex)
+        next.delete(entry.draftId)
         return next
       })
     }
   }
 
   const removeAllDuplicates = () => {
-    const dupeIndexes = Object.keys(duplicateMap).map(Number)
-    setCards((prev) => prev.filter((_, i) => !dupeIndexes.includes(i)))
+    const dupeIds = new Set(Object.keys(duplicateMap))
+    setEntries((prev) => prev.filter((e) => !dupeIds.has(e.draftId)))
     setDuplicateMap({})
-    setExcludedIndexes(new Set())
+    setExcludedIds((prev) => {
+      const next = new Set(prev)
+      for (const id of dupeIds) next.delete(id)
+      return next
+    })
+    setExpandedDuplicateIds(new Set())
+    if (editingDraftId && dupeIds.has(editingDraftId)) setEditingDraftId(null)
   }
 
   const handleGenerateReverse = async () => {
-    const includedCards = cards.filter((_, i) => !excludedIndexes.has(i))
-    if (includedCards.length === 0) return
+    const includedEntries = entries.filter((e) => !excludedIds.has(e.draftId))
+    if (includedEntries.length === 0) return
 
     setIsGeneratingReverse(true)
     try {
       const res = await chatApi.generateReverseCards({
-        cards: includedCards.map((c) => ({ front: c.front, back: c.back })),
+        cards: includedEntries.map((e) => ({ front: e.card.front, back: e.card.back })),
         model: selectedModel,
       })
       if (res?.reverseCards?.length > 0) {
-        const enrichedReverse = res.reverseCards.map((rc) =>
-          enrichReverse(rc, includedCards[rc.originalIndex]),
-        )
-        setReverseCards(enrichedReverse)
+        const built: ReverseDraftEntry[] = res.reverseCards.map((rc) => {
+          const sourceEntry = includedEntries[rc.originalIndex]
+          return {
+            draftId: nextDraftId('rev'),
+            sourceDraftId: sourceEntry?.draftId,
+            card: enrichReverse(rc, sourceEntry?.card),
+          }
+        })
+        setReverseEntries(built)
         addToast({
           type: 'success',
-          message: `Generated ${enrichedReverse.length} reverse card(s)`,
+          message: `Generated ${built.length} reverse card(s)`,
         })
       }
     } catch (err) {
@@ -496,15 +534,31 @@ export default function FlashcardReviewModal({
       void handleGenerateReverse()
     } else {
       setReverseEnabled(false)
-      setReverseCards([])
+      setReverseEntries([])
+      setEditingReverseDraftId(null)
     }
   }
 
   const handleSaveAll = async () => {
-    const includedCards = cards.filter((_, i) => !excludedIndexes.has(i))
-    const allCardsToSave: GeneratedFlashcardDraft[] = [...includedCards, ...reverseCards]
-    if (allCardsToSave.length === 0) return
+    const includedEntries = entries.filter((e) => !excludedIds.has(e.draftId))
+    const queue = [
+      ...includedEntries.map((entry) => ({
+        draftId: entry.draftId,
+        card: entry.card,
+        isReverse: false,
+      })),
+      ...reverseEntries.map((entry) => ({
+        draftId: entry.draftId,
+        card: entry.card,
+        isReverse: true,
+      })),
+    ]
+    if (queue.length === 0) return
     setIsSaving(true)
+
+    const createdCardIds: string[] = []
+    const savedCardDraftIds = new Set<string>()
+    const savedReverseIds = new Set<string>()
 
     try {
       const allDecks = await decksApi.list()
@@ -514,26 +568,28 @@ export default function FlashcardReviewModal({
         deck = await decksApi.create({ name: topicName || 'Generated Cards' })
       }
 
-      const createdCardIds: string[] = []
-      for (let i = 0; i < allCardsToSave.length; i++) {
-        const card = allCardsToSave[i]
-        const isReverse = i >= includedCards.length
+      for (const item of queue) {
         const cardData = {
-          front: card.front,
-          back: card.back,
-          source_pillar_id: card.sourcePillarId || pillarId || null,
-          source_topic_id: card.sourceTopicId || topicId || null,
-          source_section_id: card.sourceSectionId || null,
-          is_reverse: isReverse ? 1 : 0,
+          front: item.card.front,
+          back: item.card.back,
+          source_pillar_id: item.card.sourcePillarId || pillarId || null,
+          source_topic_id: item.card.sourceTopicId || topicId || null,
+          source_section_id: item.card.sourceSectionId || null,
+          is_reverse: item.isReverse ? 1 : 0,
         }
         const created = await flashcardsApi.create(deck.id, cardData)
         if (created && typeof (created as { id?: unknown }).id === 'string') {
           createdCardIds.push((created as { id: string }).id)
         }
+        if (item.isReverse) {
+          savedReverseIds.add(item.draftId)
+        } else {
+          savedCardDraftIds.add(item.draftId)
+        }
       }
 
-      const originalCount = includedCards.length
-      const reverseCount = reverseCards.length
+      const originalCount = includedEntries.length
+      const reverseCount = reverseEntries.length
       const msg =
         reverseCount > 0
           ? `Saved ${originalCount} card(s) + ${reverseCount} reverse card(s) to "${deck.name}"`
@@ -542,66 +598,91 @@ export default function FlashcardReviewModal({
       onSaved?.(createdCardIds)
       onClose()
     } catch (err) {
-      addToast({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Failed to save flashcards.',
-      })
+      if (savedCardDraftIds.size > 0 || savedReverseIds.size > 0) {
+        setEntries((prev) => prev.filter((e) => !savedCardDraftIds.has(e.draftId)))
+        setReverseEntries((prev) => prev.filter((e) => !savedReverseIds.has(e.draftId)))
+        setDuplicateMap((prev) => {
+          const next = { ...prev }
+          for (const id of savedCardDraftIds) delete next[id]
+          return next
+        })
+        setExcludedIds((prev) => {
+          const next = new Set(prev)
+          for (const id of savedCardDraftIds) next.delete(id)
+          return next
+        })
+        if (createdCardIds.length > 0) {
+          onSaved?.(createdCardIds)
+        }
+        addToast({
+          type: 'error',
+          message: `Saved ${savedCardDraftIds.size + savedReverseIds.size} card(s) before an error; retry saves only remaining cards.`,
+        })
+      } else {
+        addToast({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Failed to save flashcards.',
+        })
+      }
     } finally {
       setIsSaving(false)
     }
   }
 
-  const duplicateCount = Object.keys(duplicateMap).length
-  const includedCount = cards.filter((_, i) => !excludedIndexes.has(i)).length
+  const activeIds = new Set(entries.map((e) => e.draftId))
+  const duplicateCount = Object.keys(duplicateMap).filter((id) => activeIds.has(id)).length
+  const includedCount = entries.filter((e) => !excludedIds.has(e.draftId)).length
 
   const sectionGroups: SectionCardGroup[] = []
-  const hasAnySections = cards.some((c) => c.sourceSectionId)
+  const hasAnySections = entries.some((e) => e.card.sourceSectionId)
 
   if (hasAnySections) {
     const groupMap = new Map<string, SectionCardGroup>()
-    cards.forEach((card, i) => {
-      const key = card.sourceSectionId || '__unsorted__'
+    entries.forEach((entry) => {
+      const key = entry.card.sourceSectionId || '__unsorted__'
       if (!groupMap.has(key)) {
         groupMap.set(key, {
-          sectionName: card.sourceSectionName || 'Other',
+          sectionName: entry.card.sourceSectionName || 'Other',
           cards: [],
         })
       }
-      groupMap.get(key)?.cards.push({ card, index: i })
+      groupMap.get(key)?.cards.push(entry)
     })
     sectionGroups.push(...groupMap.values())
   } else {
     sectionGroups.push({
       sectionName: null,
-      cards: cards.map((card, i) => ({ card, index: i })),
+      cards: entries,
     })
   }
 
-  const renderCard = (card: GeneratedFlashcardDraft, i: number) => {
-    const isDupe = duplicateMap[i]
-    const isExcluded = excludedIndexes.has(i)
+  const renderCard = (entry: CardDraftEntry, displayIndex: number) => {
+    const { draftId, card } = entry
+    const isDupe = duplicateMap[draftId]
+    const isExcluded = excludedIds.has(draftId)
+    const isExpanded = expandedDuplicateIds.has(draftId)
 
     return (
       <div
-        key={i}
+        key={draftId}
         style={{
           background: 'var(--color-bg-secondary)',
-          border: `1px solid ${isDupe ? 'rgba(245, 158, 11, 0.4)' : 'var(--color-border)'}`,
-          borderLeft: isDupe ? '3px solid #f59e0b' : undefined,
+          border: `1px solid ${isDupe ? 'var(--color-warning)' : 'var(--color-border)'}`,
+          borderLeft: isDupe ? '3px solid var(--color-warning)' : undefined,
           borderRadius: 'var(--radius-lg)',
           padding: isMobile ? 'var(--space-3)' : 'var(--space-4)',
-          opacity: isExcluded ? 0.45 : 1,
+          opacity: isExcluded ? 0.5 : 1,
           transition: 'opacity 0.2s ease',
         }}
       >
-        {editingIndex === i ? (
+        {editingDraftId === draftId ? (
           <CardEditForm
             front={editFront}
             back={editBack}
             onFrontChange={setEditFront}
             onBackChange={setEditBack}
             onSave={saveEdit}
-            onCancel={() => setEditingIndex(null)}
+            onCancel={() => setEditingDraftId(null)}
           />
         ) : (
           <>
@@ -613,9 +694,9 @@ export default function FlashcardReviewModal({
                   gap: 'var(--space-2)',
                   padding: 'var(--space-2) var(--space-3)',
                   marginBottom: 'var(--space-3)',
-                  background: 'rgba(245, 158, 11, 0.08)',
+                  background: 'var(--color-warning-subtle)',
                   borderRadius: 'var(--radius-md)',
-                  border: '1px solid rgba(245, 158, 11, 0.2)',
+                  border: '1px solid var(--color-outline-variant)',
                 }}
               >
                 <div
@@ -624,7 +705,7 @@ export default function FlashcardReviewModal({
                     alignItems: 'center',
                     gap: 'var(--space-2)',
                     fontSize: 'var(--text-xs)',
-                    color: '#d97706',
+                    color: 'var(--color-warning)',
                   }}
                 >
                   <AlertTriangle size={12} style={{ flexShrink: 0 }} />
@@ -632,27 +713,29 @@ export default function FlashcardReviewModal({
                     {isDupe.similarity}% similar to existing card
                   </span>
                   <button
+                    type="button"
                     className="btn btn-ghost btn-sm"
                     style={{ fontSize: '11px', padding: '2px 8px', flexShrink: 0 }}
-                    onClick={() => toggleSet(setExpandedDuplicateIndexes, i)}
+                    onClick={() => toggleIdSet(setExpandedDuplicateIds, draftId)}
                   >
-                    {expandedDuplicateIndexes.has(i) ? 'Hide' : 'Compare'}
+                    {isExpanded ? 'Hide' : 'Compare'}
                   </button>
                   <button
+                    type="button"
                     className="btn btn-ghost btn-sm"
                     style={{ fontSize: '11px', padding: '2px 8px', flexShrink: 0 }}
-                    onClick={() => toggleSet(setExcludedIndexes, i)}
+                    onClick={() => toggleIdSet(setExcludedIds, draftId)}
                   >
                     {isExcluded ? 'Include Card' : 'Exclude Card'}
                   </button>
                 </div>
-                {expandedDuplicateIndexes.has(i) && (
+                {isExpanded && (
                   <div
                     style={{
                       marginTop: 'var(--space-2)',
                       padding: 'var(--space-3)',
                       background: 'var(--color-surface)',
-                      border: '1px solid rgba(245, 158, 11, 0.3)',
+                      border: '1px solid var(--color-outline-variant)',
                       borderRadius: 'var(--radius-md)',
                       fontSize: 'var(--text-sm)',
                       color: 'var(--color-text-secondary)',
@@ -691,30 +774,36 @@ export default function FlashcardReviewModal({
               actions={
                 <>
                   <button
+                    type="button"
                     className="btn btn-ghost btn-icon btn-sm"
-                    onClick={() => void handleGenerateSingleReverse(i, card)}
+                    onClick={() => void handleGenerateSingleReverse(entry, displayIndex)}
                     title="Generate Reverse"
-                    disabled={generatingReverseIndexes.has(i) || isExcluded}
+                    aria-label="Generate reverse card"
+                    disabled={generatingReverseIds.has(draftId) || isExcluded}
                     style={{ width: 32, height: 32, color: 'var(--color-teal)' }}
                   >
-                    {generatingReverseIndexes.has(i) ? (
+                    {generatingReverseIds.has(draftId) ? (
                       <Loader2 size={14} className="spin" />
                     ) : (
                       <ArrowRightLeft size={14} />
                     )}
                   </button>
                   <button
+                    type="button"
                     className="btn btn-ghost btn-icon btn-sm"
-                    onClick={() => startEdit(i, card)}
+                    onClick={() => startEdit(entry)}
                     title="Edit"
+                    aria-label="Edit card"
                     style={{ width: 32, height: 32 }}
                   >
                     <Edit3 size={14} />
                   </button>
                   <button
+                    type="button"
                     className="btn btn-ghost btn-icon btn-sm"
-                    onClick={() => removeCard(i)}
+                    onClick={() => removeCard(draftId)}
                     title="Remove"
+                    aria-label="Remove card"
                     style={{ color: 'var(--color-error)', width: 32, height: 32 }}
                   >
                     <Trash2 size={14} />
@@ -727,6 +816,8 @@ export default function FlashcardReviewModal({
       </div>
     )
   }
+
+  let runningIdx = 0
 
   return (
     <div
@@ -751,6 +842,9 @@ export default function FlashcardReviewModal({
     >
       <div
         className="flashcard-review-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         style={{
           background: 'var(--color-surface)',
           borderRadius: isMobile ? 0 : 'var(--radius-xl)',
@@ -764,7 +858,7 @@ export default function FlashcardReviewModal({
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
-          boxShadow: isMobile ? 'none' : '0 24px 60px rgba(0,0,0,0.4)',
+          boxShadow: isMobile ? 'none' : 'var(--shadow-xl)',
         }}
       >
         <div
@@ -802,7 +896,9 @@ export default function FlashcardReviewModal({
               <Layers size={16} style={{ color: 'var(--color-accent)' }} />
             </div>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontWeight: 700, fontSize: 'var(--text-md)' }}>Review Flashcards</div>
+              <h2 id={titleId} style={{ fontWeight: 700, fontSize: 'var(--text-md)', margin: 0 }}>
+                Review Flashcards
+              </h2>
               <div
                 style={{
                   fontSize: 'var(--text-xs)',
@@ -822,6 +918,7 @@ export default function FlashcardReviewModal({
             </div>
           </div>
           <button
+            type="button"
             className="btn btn-ghost btn-icon"
             onClick={onClose}
             disabled={isSaving}
@@ -839,10 +936,10 @@ export default function FlashcardReviewModal({
               alignItems: 'center',
               justifyContent: 'space-between',
               padding: 'var(--space-2) var(--space-4)',
-              background: 'rgba(245, 158, 11, 0.06)',
-              borderBottom: '1px solid rgba(245, 158, 11, 0.15)',
+              background: 'var(--color-warning-subtle)',
+              borderBottom: '1px solid var(--color-outline-variant)',
               fontSize: 'var(--text-xs)',
-              color: '#d97706',
+              color: 'var(--color-warning)',
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
@@ -853,8 +950,9 @@ export default function FlashcardReviewModal({
               </span>
             </div>
             <button
+              type="button"
               className="btn btn-ghost btn-sm"
-              style={{ fontSize: '11px', padding: '2px 10px', color: '#d97706' }}
+              style={{ fontSize: '11px', padding: '2px 10px', color: 'var(--color-warning)' }}
               onClick={removeAllDuplicates}
             >
               Remove All
@@ -870,7 +968,7 @@ export default function FlashcardReviewModal({
             WebkitOverflowScrolling: 'touch',
           }}
         >
-          {cards.length === 0 ? (
+          {entries.length === 0 ? (
             <div
               style={{
                 textAlign: 'center',
@@ -889,7 +987,7 @@ export default function FlashcardReviewModal({
               }}
             >
               {sectionGroups.map((group, gi) => (
-                <div key={gi}>
+                <div key={group.sectionName ?? `group-${gi}`}>
                   {group.sectionName && hasAnySections && (
                     <SectionDivider
                       label={group.sectionName}
@@ -905,12 +1003,12 @@ export default function FlashcardReviewModal({
                       gap: 'var(--space-3)',
                     }}
                   >
-                    {group.cards.map(({ card, index }) => renderCard(card, index))}
+                    {group.cards.map((entry) => renderCard(entry, runningIdx++))}
                   </div>
                 </div>
               ))}
 
-              {reverseCards.length > 0 && (
+              {reverseEntries.length > 0 && (
                 <div>
                   <SectionDivider
                     label={
@@ -920,15 +1018,15 @@ export default function FlashcardReviewModal({
                       </>
                     }
                     color="var(--color-teal)"
-                    count={reverseCards.length}
+                    count={reverseEntries.length}
                     marginTop="var(--space-4)"
                   />
                   <div
                     style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}
                   >
-                    {reverseCards.map((rc, ri) => (
+                    {reverseEntries.map((entry) => (
                       <div
-                        key={`reverse-${ri}`}
+                        key={entry.draftId}
                         style={{
                           background: 'var(--color-bg-secondary)',
                           border: '1px solid var(--color-border)',
@@ -937,52 +1035,61 @@ export default function FlashcardReviewModal({
                           padding: isMobile ? 'var(--space-3)' : 'var(--space-4)',
                         }}
                       >
-                        {editingReverseIndex === ri ? (
+                        {editingReverseDraftId === entry.draftId ? (
                           <CardEditForm
                             front={editReverseFront}
                             back={editReverseBack}
                             onFrontChange={setEditReverseFront}
                             onBackChange={setEditReverseBack}
                             onSave={saveEditReverse}
-                            onCancel={() => setEditingReverseIndex(null)}
+                            onCancel={() => setEditingReverseDraftId(null)}
                           />
                         ) : (
                           <CardFacePreview
-                            front={rc.front}
-                            back={rc.back}
+                            front={entry.card.front}
+                            back={entry.card.back}
                             isMobile={isMobile}
                             labelColor="var(--color-teal)"
                             frontBadge={
                               <div
                                 style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 3,
                                   fontSize: '9px',
                                   padding: '1px 5px',
                                   borderRadius: 'var(--radius-full)',
-                                  background: 'rgba(20, 184, 166, 0.1)',
+                                  background: 'var(--color-success-subtle)',
                                   color: 'var(--color-teal)',
                                   fontWeight: 600,
                                   flexShrink: 0,
                                 }}
                               >
-                                ↩ Reverse
+                                <ArrowRightLeft size={9} /> Reverse
                               </div>
                             }
                             actions={
                               <>
                                 <button
+                                  type="button"
                                   className="btn btn-ghost btn-icon btn-sm"
-                                  onClick={() => startEditReverse(ri, rc)}
+                                  onClick={() => startEditReverse(entry)}
                                   title="Edit"
+                                  aria-label="Edit reverse card"
                                   style={{ width: 32, height: 32 }}
                                 >
                                   <Edit3 size={14} />
                                 </button>
                                 <button
+                                  type="button"
                                   className="btn btn-ghost btn-icon btn-sm"
                                   onClick={() =>
-                                    setReverseCards((prev) => prev.filter((_, idx) => idx !== ri))
+                                    setReverseEntries((prev) =>
+                                      prev.filter((r) => r.draftId !== entry.draftId),
+                                    )
                                   }
                                   title="Remove"
+                                  aria-label="Remove reverse card"
                                   style={{ color: 'var(--color-error)', width: 32, height: 32 }}
                                 >
                                   <Trash2 size={14} />
@@ -1015,6 +1122,7 @@ export default function FlashcardReviewModal({
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <button
+              type="button"
               className="btn btn-ghost btn-sm"
               onClick={handleReverseToggle}
               disabled={isGeneratingReverse || isSaving || includedCount === 0}
@@ -1039,7 +1147,7 @@ export default function FlashcardReviewModal({
             </button>
             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)' }}>
               {includedCount} card{includedCount !== 1 ? 's' : ''}
-              {reverseCards.length > 0 ? ` + ${reverseCards.length} reverse` : ''}
+              {reverseEntries.length > 0 ? ` + ${reverseEntries.length} reverse` : ''}
             </span>
           </div>
 
@@ -1052,22 +1160,24 @@ export default function FlashcardReviewModal({
             }}
           >
             <button
+              type="button"
               className={
-                includedCount + reverseCards.length === 0 ? 'btn btn-primary' : 'btn btn-secondary'
+                includedCount + reverseEntries.length === 0 ? 'btn btn-primary' : 'btn btn-secondary'
               }
               onClick={onClose}
               disabled={isSaving}
               style={isMobile ? { width: '100%', height: 44, justifyContent: 'center' } : {}}
             >
-              {includedCount + reverseCards.length === 0 ? 'Close' : 'Cancel'}
+              {includedCount + reverseEntries.length === 0 ? 'Close' : 'Cancel'}
             </button>
             <button
               id="flashcard-save-all-btn"
+              type="button"
               className={
-                includedCount + reverseCards.length === 0 ? 'btn btn-ghost' : 'btn btn-primary'
+                includedCount + reverseEntries.length === 0 ? 'btn btn-ghost' : 'btn btn-primary'
               }
               onClick={() => void handleSaveAll()}
-              disabled={includedCount + reverseCards.length === 0 || isSaving}
+              disabled={includedCount + reverseEntries.length === 0 || isSaving}
               style={
                 isMobile
                   ? {
@@ -1082,8 +1192,8 @@ export default function FlashcardReviewModal({
               {isSaving ? <Loader2 size={16} className="spin" /> : <Save size={16} />}
               {isSaving
                 ? 'Saving...'
-                : `Save ${includedCount + reverseCards.length} Card${
-                    includedCount + reverseCards.length === 1 ? '' : 's'
+                : `Save ${includedCount + reverseEntries.length} Card${
+                    includedCount + reverseEntries.length === 1 ? '' : 's'
                   }`}
             </button>
           </div>

@@ -55,6 +55,11 @@ export interface CanvasEdge {
   [key: string]: unknown
 }
 
+export interface PendingCanvasExport {
+  kitSlug: string | null
+  node: CanvasNode
+}
+
 export interface AppStoreState {
   theme: ThemeMode
   toggleTheme: () => void
@@ -69,7 +74,7 @@ export interface AppStoreState {
   toggleChat: (page: string) => void
 
   apiKeyConfigured: boolean
-  setApiKeysConfigured: (status: Record<string, boolean>) => void
+  setApiKeysConfigured: (status: Record<string, boolean>, configured?: boolean) => void
 
   availableModels: ModelGroup[]
   fetchAvailableModels: () => Promise<void>
@@ -84,6 +89,10 @@ export interface AppStoreState {
   setCalcModalOpen: (open: boolean) => void
   toggleCalcModal: () => void
 
+  pomodoroModalOpen: boolean
+  setPomodoroModalOpen: (open: boolean) => void
+  togglePomodoroModal: () => void
+
   searchOpen: boolean
   setSearchOpen: (open: boolean) => void
   toggleSearch: () => void
@@ -93,6 +102,9 @@ export interface AppStoreState {
 
   nodes: CanvasNode[]
   edges: CanvasEdge[]
+  pendingCanvasExports: PendingCanvasExport[]
+  queueCanvasExport: (kitSlug: string | null, node: CanvasNode) => void
+  consumeCanvasExports: (kitSlug: string | null) => CanvasNode[]
 
   ahaMomentActive: boolean
   triggerAhaMoment: () => void
@@ -163,8 +175,13 @@ const useAppStore = create<AppStoreState>((set, get) => ({
     })),
 
   apiKeyConfigured: false,
-  setApiKeysConfigured: (status) =>
-    set({ apiKeyConfigured: Object.values(status).some(Boolean) }),
+  setApiKeysConfigured: (status, configured) =>
+    set({
+      apiKeyConfigured:
+        typeof configured === 'boolean'
+          ? configured
+          : Object.values(status).some(Boolean),
+    }),
 
   availableModels: [],
   fetchAvailableModels: async () => {
@@ -207,6 +224,10 @@ const useAppStore = create<AppStoreState>((set, get) => ({
   setCalcModalOpen: (open) => set({ calcModalOpen: open }),
   toggleCalcModal: () => set((s) => ({ calcModalOpen: !s.calcModalOpen })),
 
+  pomodoroModalOpen: false,
+  setPomodoroModalOpen: (open) => set({ pomodoroModalOpen: open }),
+  togglePomodoroModal: () => set((s) => ({ pomodoroModalOpen: !s.pomodoroModalOpen })),
+
   searchOpen: false,
   setSearchOpen: (open) => set({ searchOpen: open }),
   toggleSearch: () => set((s) => ({ searchOpen: !s.searchOpen })),
@@ -216,6 +237,28 @@ const useAppStore = create<AppStoreState>((set, get) => ({
 
   nodes: [],
   edges: [],
+  pendingCanvasExports: [],
+  queueCanvasExport: (kitSlug, node) =>
+    set((s) => ({
+      pendingCanvasExports: [...s.pendingCanvasExports, { kitSlug, node }],
+    })),
+  consumeCanvasExports: (kitSlug) => {
+    const all = get().pendingCanvasExports
+    if (all.length === 0) return []
+    const matched: CanvasNode[] = []
+    const remaining: PendingCanvasExport[] = []
+    for (const item of all) {
+      if (item.kitSlug === kitSlug) {
+        matched.push(item.node)
+      } else {
+        remaining.push(item)
+      }
+    }
+    if (matched.length > 0) {
+      set({ pendingCanvasExports: remaining })
+    }
+    return matched
+  },
 
   ahaMomentActive: false,
   triggerAhaMoment: () => {
@@ -254,8 +297,10 @@ const useAppStore = create<AppStoreState>((set, get) => ({
       },
       nodes: [],
       edges: [],
+      pendingCanvasExports: [],
       toasts: [],
       calcModalOpen: false,
+      pomodoroModalOpen: false,
       searchOpen: false,
       availableModels: [],
       apiKeyConfigured: false,

@@ -54,6 +54,11 @@ export const userAiSettingsApi = {
       "/ai-settings/test-key",
       { method: "POST", body: { provider, key } },
     ),
+  testEndpoint: (baseUrl: string, apiKey?: string) =>
+    aiJsonFetch<{ ok: boolean; modelCount?: number; message?: string }>(
+      "/ai-settings/endpoints/test",
+      { method: "POST", body: { baseUrl, apiKey } },
+    ),
   createEndpoint: (input: CustomEndpointInput) =>
     aiJsonFetch<ClientCustomEndpoint>("/ai-settings/endpoints", {
       method: "POST",

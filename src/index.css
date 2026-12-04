@@ -7,6 +7,7 @@
 /* ---------- CSS Custom Properties ---------- */
 :root {
   /* Color Palette — Warm Charcoal Desk-Lamp Slate (Zero Halation) */
+  --color-bg: #191816;
   --color-bg-primary: #191816;
   --color-bg-secondary: #141311;
   --color-bg-tertiary: #22211e;
@@ -32,6 +33,7 @@
   --color-success-subtle: rgba(111, 191, 148, 0.12);
   --color-warning-subtle: rgba(240, 164, 41, 0.12);
   --color-error-subtle: rgba(240, 140, 130, 0.12);
+  --color-danger-subtle: rgba(240, 140, 130, 0.12);
   --color-info-subtle: rgba(125, 180, 216, 0.12);
 
   /* Text — Soft Parchment Ink */
@@ -78,9 +80,11 @@
   --space-16: 4rem;        /* 64px */
 
   /* Radii (--radius-sm..3xl defined in theme.css) */
+  --radius-xs: 4px;
   --radius-full: 9999px;
 
   /* Shadows */
+  --shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.22);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
@@ -114,6 +118,7 @@
 
 /* ---------- Light Mode Theme — Warm Paper ---------- */
 [data-theme="light"] {
+  --color-bg: #f5f2ea;
   --color-bg-primary: #f5f2ea;
   --color-bg-secondary: #ece7dc;
   --color-bg-tertiary: #e9e3d7;
@@ -135,6 +140,7 @@
   --color-success-subtle: rgba(22, 98, 65, 0.09);
   --color-warning-subtle: rgba(140, 70, 5, 0.09);
   --color-error-subtle: rgba(168, 36, 25, 0.09);
+  --color-danger-subtle: rgba(168, 36, 25, 0.09);
   --color-info-subtle: rgba(24, 88, 122, 0.09);
 
   --color-text: #1e1c19;
@@ -148,6 +154,7 @@
   --color-border-hover: var(--color-border-strong);
   --color-border-accent: rgba(148, 73, 5, 0.28);
 
+  --shadow-xs: 0 1px 1px rgba(30, 28, 25, 0.05);
   --shadow-sm: 0 1px 2px rgba(30, 28, 25, 0.06);
   --shadow-md: 0 4px 12px rgba(30, 28, 25, 0.08);
   --shadow-lg: 0 8px 24px rgba(30, 28, 25, 0.12);
@@ -1108,11 +1115,15 @@ textarea.input {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  width: 100%;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
+  font: inherit;
   font-size: var(--text-sm);
   color: var(--color-text-secondary);
-  cursor: grab;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
   transition: all var(--duration-fast) var(--ease-default);
   border: 1px solid transparent;
 }
@@ -1987,8 +1998,8 @@ textarea.input {
 }
 
 .board-tab-close:hover {
-  background: var(--color-danger-subtle, rgba(239, 68, 68, 0.1));
-  color: var(--color-danger, #ef4444);
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
 }
 
 /* New board button */
@@ -2052,8 +2063,8 @@ textarea.input {
 }
 
 .board-context-danger:hover {
-  background: var(--color-danger-subtle, rgba(239, 68, 68, 0.1));
-  color: var(--color-danger, #ef4444);
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
 }
 
 .board-context-divider {
@@ -2701,6 +2712,10 @@ textarea.input {
 
   .builder-toolbox .toolbox-section-title {
     display: none;
+  }
+
+  .builder-toolbox .toolbox-item {
+    width: auto;
   }
 
   .builder-canvas-area {
@@ -4075,8 +4090,8 @@ textarea.input {
 }
 
 .blueprint-status-badge.filled {
-  background: rgba(34,197,94,0.12);
-  color: #22c55e;
+  background: var(--color-success-subtle);
+  color: var(--color-success);
 }
 
 .blueprint-status-badge.empty {
